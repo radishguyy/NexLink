@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nexlink.local/schemas/device.schema.json",
+  "title": "NexLink Conceptual Device Model",
+  "description": "Shared conceptual device schema for NexLink Milestone 1 (not the final encrypted wire protocol).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "manufacturer",
+    "model",
+    "platform",
+    "osVersion",
+    "connectionType",
+    "connectionState",
+    "lastSeen"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable logical device identifier (derived from ADB serial or NexLink companion deviceId)."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable display name."
+    },
+    "manufacturer": {
+      "type": "string",
+      "description": "Device manufacturer, e.g., Xiaomi."
+    },
+    "model": {
+      "type": "string",
+      "description": "Hardware model identifier."
+    },
+    "platform": {
+      "type": "string",
+      "enum": ["android", "macos", "unknown"]
+    },
+    "osVersion": {
+      "type": "string",
+      "description": "Operating system version string, e.g., Android 15."
+    },
+    "connectionType": {
+      "type": "string",
+      "enum": ["usb", "wifi", "bonjour", "unknown"]
+    },
+    "connectionState": {
+      "type": "string",
+      "enum": [
+        "discovered",
+        "connecting",
+        "connected",
+        "unauthorized",
+        "offline",
+        "disconnected",
+        "error"
+      ]
+    },
+    "lastSeen": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 UTC timestamp of the last observed signal."
+    }
+  }
+}

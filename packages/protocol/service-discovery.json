@@ -1,0 +1,19 @@
+{
+  "serviceType": "_nexlink._tcp",
+  "domain": "local.",
+  "protocolVersion": "1",
+  "txtRecordKeys": {
+    "v": "Protocol version string (integer). Required. Currently '1'.",
+    "id": "Ephemeral or rotated companion device identifier (non-secret, max 64 chars). Required.",
+    "name": "User-facing device display name (UTF-8, max 63 bytes). Optional.",
+    "plat": "Platform identifier ('android'). Required.",
+    "mfr": "Manufacturer name (e.g., 'Xiaomi'). Optional.",
+    "model": "Model name. Optional.",
+    "os": "OS major/minor version (e.g., '15'). Optional."
+  },
+  "constraints": {
+    "maxTxtRecordBytes": 512,
+    "disallowedKeys": ["pairingCode", "secret", "token", "adbPort", "serial", "imei"],
+    "note": "Do NOT advertise ADB ports or secrets via _nexlink._tcp. ADB wireless discovery remains strictly separate."
+  }
+}
