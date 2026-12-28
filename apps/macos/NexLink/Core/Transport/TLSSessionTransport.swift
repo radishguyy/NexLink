@@ -206,20 +206,34 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let gate = ResumeGate()
+            let timeoutTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self else { return }
+                gate.resumeOnce {
+                    conn.cancel()
+                    let err = TLSSessionError.timeout
+                    Task { await self.frameQueue.finish(throwing: err) }
+                    continuation.resume(throwing: err)
+                }
+            }
+
             conn.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
                 switch state {
                 case .ready:
+                    timeoutTask.cancel()
                     self.lock.withLock { self.isConnectedState = true }
                     self.startReceiveLoop(on: conn)
                     gate.resumeOnce { continuation.resume() }
                 case .failed(let error):
+                    timeoutTask.cancel()
                     let wrapped = TransportError.connectionFailed(error.localizedDescription)
                     Task { await self.frameQueue.finish(throwing: wrapped) }
                     gate.resumeOnce { continuation.resume(throwing: wrapped) }
                 case .waiting(let error):
                     NexLinkLogger.transport.debug("TLS connection waiting: \(error.localizedDescription, privacy: .public)")
                 case .cancelled:
+                    timeoutTask.cancel()
                     Task { await self.frameQueue.finish(throwing: nil) }
                     gate.resumeOnce { continuation.resume(throwing: TransportError.connectionFailed("Connection cancelled.")) }
                 default:

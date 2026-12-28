@@ -63,7 +63,12 @@ class KeystoreIdentity(context: Context) {
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
         )
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384)
+            .setDigests(
+                KeyProperties.DIGEST_NONE,
+                KeyProperties.DIGEST_SHA256,
+                KeyProperties.DIGEST_SHA384,
+                KeyProperties.DIGEST_SHA512
+            )
             .setCertificateSubject(X500Principal("CN=NexLink Android Companion"))
             .setCertificateSerialNumber(BigInteger.valueOf(System.currentTimeMillis()))
             .setCertificateNotBefore(now)
@@ -137,7 +142,7 @@ class KeystoreIdentity(context: Context) {
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val KEY_ALIAS = "nexlink_tls_server_p256_v1"
+        private const val KEY_ALIAS = "nexlink_tls_server_p256_v2"
         private const val PREFS_NAME = "nexlink_pinned_peers"
         private const val KEY_PINNED_PEERS = "peers_json"
     }
