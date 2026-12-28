@@ -389,4 +389,74 @@ final class DeviceRegistryAndDiscoveryTests: XCTestCase {
         XCTAssertTrue(unified.activeLayers.contains(.nexlinkPairing))
         XCTAssertTrue(unified.activeLayers.contains(.authenticatedSession))
     }
+
+    func testBonjourAttachesToConnectedWiFiDeviceNotStaleDisconnectedUSBDevice() {
+        var registry = DeviceRegistry()
+        let t0 = Date(timeIntervalSince1970: 3_000)
+        let t1 = Date(timeIntervalSince1970: 3_010)
+
+        let usb = Device(
+            id: "adb:6b293430",
+            name: "REDMI Note 17 Pro 5G",
+            manufacturer: "Xiaomi",
+            model: "2607DRA18G",
+            platform: .android,
+            osVersion: "Android 16",
+            connectionType: .usb,
+            connectionState: .connected,
+            lastSeen: t0,
+            adbSerial: "6b293430",
+            hardwareSerial: "6b293430",
+            activeLayers: [.adbConnection]
+        )
+
+        let wifi = Device(
+            id: "adb:192.168.1.12:41313",
+            name: "REDMI Note 17 Pro 5G",
+            manufacturer: "Xiaomi",
+            model: "2607DRA18G",
+            platform: .android,
+            osVersion: "Android 16",
+            connectionType: .wifi,
+            connectionState: .connected,
+            lastSeen: t0,
+            adbSerial: "192.168.1.12:41313",
+            hardwareSerial: "6b293430",
+            activeLayers: [.adbConnection],
+            endpointHost: "192.168.1.12",
+            endpointPort: 41313
+        )
+
+        let bonjour = DiscoveredService(
+            id: "7186e546-6d50-4edb-9759-b9af3e0cdf81",
+            serviceName: "NexLink-7186e546",
+            protocolVersion: "1",
+            displayName: "Xiaomi 2607DRA18G",
+            platform: .android,
+            manufacturer: "Xiaomi",
+            model: "2607DRA18G",
+            osVersion: "16",
+            host: "192.168.1.12",
+            port: 39653,
+            discoveredAt: t0
+        )
+
+        // Step 1: Both USB and Wi-Fi connected (unified into adb:6b293430 carrying endpointHost 192.168.1.12).
+        _ = registry.reconcile(adbDevices: [usb, wifi], bonjourServices: [bonjour], now: t0)
+
+        // Step 2: USB unplugged; Wi-Fi remains connected as adb:192.168.1.12:41313.
+        let afterUnplug = registry.reconcile(adbDevices: [wifi], bonjourServices: [bonjour], now: t1)
+        let connectedCard = afterUnplug.first { $0.id == "adb:192.168.1.12:41313" }
+        let disconnectedCard = afterUnplug.first { $0.id == "adb:6b293430" }
+
+        XCTAssertNotNil(connectedCard)
+        XCTAssertTrue(connectedCard?.activeLayers.contains(.discovery) ?? false, "Live Wi-Fi card must receive Discovery badge")
+        XCTAssertEqual(connectedCard?.companionPort, 39653, "Live Wi-Fi card must expose Pair TLS port")
+
+        XCTAssertNotNil(disconnectedCard)
+        XCTAssertEqual(disconnectedCard?.connectionState, .disconnected)
+        XCTAssertFalse(disconnectedCard?.activeLayers.contains(.discovery) ?? true, "Disconnected card must not steal Discovery badge")
+        XCTAssertNil(disconnectedCard?.companionPort, "Disconnected card must not show Pair TLS")
+        XCTAssertEqual(disconnectedCard?.availableTransports, [.usb], "Disconnected USB card must not show stale Wi-Fi badge")
+    }
 }

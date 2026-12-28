@@ -70,6 +70,9 @@ public struct DeviceRegistry: Sendable {
                 existing.activeLayers.remove(.adbConnection)
                 existing.usbSerial = nil
                 existing.wifiSerial = nil
+                if existing.connectionType != .unknown {
+                    existing.availableTransports = [existing.connectionType]
+                }
                 devicesByID[id] = existing
             }
         }
@@ -78,6 +81,9 @@ public struct DeviceRegistry: Sendable {
         for (id, var existing) in devicesByID where id.hasPrefix("adb:") {
             existing.activeLayers.remove(.discovery)
             existing.availableTransports.remove(.bonjour)
+            existing.companionDeviceId = nil
+            existing.companionHost = nil
+            existing.companionPort = nil
             devicesByID[id] = existing
         }
 
@@ -224,17 +230,29 @@ public struct DeviceRegistry: Sendable {
     }
 
     private func matchingADBDeviceID(for service: DiscoveredService) -> String? {
-        let adbEntries = devicesByID.filter { $0.key.hasPrefix("adb:") }
+        // Never attach live Bonjour discovery metadata/Pair TLS actions to disconnected ADB entries.
+        let adbEntries = devicesByID.filter {
+            $0.key.hasPrefix("adb:") && $0.value.connectionState != .disconnected
+        }
 
-        // 1. Primary match: exact normalized endpoint host match.
+        // 1. Primary match: exact normalized endpoint host match (preferring connected entries deterministically).
         if let rawHost = service.host {
             let normalizedServiceHost = Self.normalizeHost(rawHost)
-            if !normalizedServiceHost.isEmpty,
-               let hostMatch = adbEntries.first(where: {
-                   guard let adbHost = $0.value.endpointHost else { return false }
-                   return Self.normalizeHost(adbHost) == normalizedServiceHost
-               })?.key {
-                return hostMatch
+            if !normalizedServiceHost.isEmpty {
+                let hostMatches = adbEntries
+                    .filter {
+                        guard let adbHost = $0.value.endpointHost else { return false }
+                        return Self.normalizeHost(adbHost) == normalizedServiceHost
+                    }
+                    .sorted { lhs, rhs in
+                        let rankLHS = sortRank(for: lhs.value.connectionState)
+                        let rankRHS = sortRank(for: rhs.value.connectionState)
+                        if rankLHS != rankRHS { return rankLHS < rankRHS }
+                        return lhs.key < rhs.key
+                    }
+                if let bestMatch = hostMatches.first?.key {
+                    return bestMatch
+                }
             }
         }
 
