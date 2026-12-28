@@ -234,6 +234,17 @@ public final class ConnectionManager {
     }
 
     public func unpairNexLinkPeer(deviceId: String) async {
+        // Notify Android first if an authenticated session is currently active so both sides unpair in sync.
+        if let active = activeSessions[deviceId] {
+            try? await active.sendMessage(
+                SessionMessage(
+                    type: .sessionError,
+                    errorCode: "peer_unpaired",
+                    errorMessage: "Unpaired on Mac."
+                )
+            )
+            try? await Task.sleep(for: .milliseconds(80))
+        }
         await disconnectNexLinkSession(companionId: deviceId)
         do {
             try await identityManager.unpair(deviceId: deviceId)

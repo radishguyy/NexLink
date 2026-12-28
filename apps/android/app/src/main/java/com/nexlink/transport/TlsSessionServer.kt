@@ -319,6 +319,13 @@ class TlsSessionServer(
                         }
                     )
                 }
+                "session.error" -> {
+                    if (msg.optString("errorCode") == "peer_unpaired") {
+                        keystoreIdentity.unpair(clientId)
+                        onPinnedPeersChanged(keystoreIdentity.loadPinnedPeers())
+                        break
+                    }
+                }
                 else -> {
                     sendError(output, "unsupported_type", "Unsupported frame type '${msg.optString("type")}'")
                 }
