@@ -459,4 +459,11 @@ final class DeviceRegistryAndDiscoveryTests: XCTestCase {
         XCTAssertNil(disconnectedCard?.companionPort, "Disconnected card must not show Pair TLS")
         XCTAssertEqual(disconnectedCard?.availableTransports, [.usb], "Disconnected USB card must not show stale Wi-Fi badge")
     }
+
+    func testNormalizedIPv4ZoneSuffixProducesValidWirelessEndpoint() throws {
+        let normalized = DeviceRegistry.normalizeHost("192.168.1.12%en0")
+        XCTAssertEqual(normalized, "192.168.1.12")
+        let endpoint = try WirelessEndpoint(host: normalized, port: 39653)
+        XCTAssertEqual(endpoint.addressString, "192.168.1.12:39653")
+    }
 }

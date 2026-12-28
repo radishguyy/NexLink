@@ -177,7 +177,8 @@ public final class ConnectionManager {
         }
 
         do {
-            let endpoint = try WirelessEndpoint(host: companionHost, port: companionPort)
+            let normalizedHost = DeviceRegistry.normalizeHost(companionHost)
+            let endpoint = try WirelessEndpoint(host: normalizedHost, port: companionPort)
             let transport = TLSSessionTransport(endpoint: endpoint, identityManager: identityManager)
             try await transport.connect()
 

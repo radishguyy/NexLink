@@ -248,16 +248,18 @@ public final class BonjourBrowser: @unchecked Sendable {
     }
 
     private func cleanHostString(_ host: NWEndpoint.Host) -> String {
+        let raw: String
         switch host {
         case .ipv4(let address):
-            return "\(address)"
+            raw = "\(address)"
         case .ipv6(let address):
-            return "\(address)"
+            raw = "\(address)"
         case .name(let name, _):
-            return name
+            raw = name
         @unknown default:
-            return "\(host)"
+            raw = "\(host)"
         }
+        return DeviceRegistry.normalizeHost(raw)
     }
 
     private func emitServices() {
