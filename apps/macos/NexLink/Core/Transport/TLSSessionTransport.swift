@@ -149,6 +149,12 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
     private var observedServerFingerprint: String?
     private var isConnectedState = false
 
+    public var onDisconnected: (@Sendable (Error?) -> Void)? {
+        get { lock.withLock { _onDisconnected } }
+        set { lock.withLock { _onDisconnected = newValue } }
+    }
+    private var _onDisconnected: (@Sendable (Error?) -> Void)?
+
     public init(
         endpoint: WirelessEndpoint,
         identityManager: DeviceIdentityManager = DeviceIdentityManager()
@@ -450,7 +456,9 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let error {
+                let handler = self.onDisconnected
                 Task { await self.frameQueue.finish(throwing: TransportError.connectionFailed(error.localizedDescription)) }
+                handler?(TransportError.connectionFailed(error.localizedDescription))
                 return
             }
             if let data, !data.isEmpty {
@@ -459,6 +467,19 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
                         try self.codec.appendAndExtractFrames(data)
                     }
                     if !frames.isEmpty {
+                        // Inspect for immediate server-initiated disconnect notices (`peer_unpaired`, `service_stopped`).
+                        for frame in frames {
+                            if let msg = try? SessionFrameCodec.decodeMessage(from: frame),
+                               msg.type == .sessionError,
+                               (msg.errorCode == "peer_unpaired" || msg.errorCode == "service_stopped") {
+                                let reason = msg.errorMessage ?? msg.errorCode ?? "Session closed by Android."
+                                let handler = self.onDisconnected
+                                Task { await self.frameQueue.finish(throwing: TLSSessionError.handshakeFailed(reason)) }
+                                handler?(TLSSessionError.handshakeFailed(reason))
+                                conn.cancel()
+                                return
+                            }
+                        }
                         Task {
                             for frame in frames {
                                 await self.frameQueue.push(frame)
@@ -472,7 +493,9 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
                 }
             }
             if isComplete {
+                let handler = self.onDisconnected
                 Task { await self.frameQueue.finish(throwing: nil) }
+                handler?(nil)
                 return
             }
             self.startReceiveLoop(on: conn)

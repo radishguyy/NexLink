@@ -52,6 +52,8 @@ class TlsSessionServer(
     private var executor: ExecutorService? = null
     private var serverSocket: SSLServerSocket? = null
     private var activeClientSocket: SSLSocket? = null
+    @Volatile
+    private var activeClientId: String? = null
     private var pendingDecision: CompletableFuture<Boolean>? = null
 
     @Volatile
@@ -96,14 +98,36 @@ class TlsSessionServer(
         onPairingPrompt(null)
     }
 
+    fun disconnectPeer(peerId: String) {
+        if (activeClientId == peerId) {
+            val socket = activeClientSocket
+            Thread {
+                try {
+                    socket?.let {
+                        sendError(it.outputStream, "peer_unpaired", "Unpaired on Android device.")
+                        it.close()
+                    }
+                } catch (_: Exception) {
+                }
+            }.start()
+            activeClientSocket = null
+            activeClientId = null
+        }
+    }
+
     fun stop() {
         running = false
         resolvePairingDecision(false)
+        val socket = activeClientSocket
+        activeClientSocket = null
+        activeClientId = null
         try {
-            activeClientSocket?.close()
+            socket?.let {
+                sendError(it.outputStream, "service_stopped", "Service stopped on Android device.")
+                it.close()
+            }
         } catch (_: Exception) {
         }
-        activeClientSocket = null
         try {
             serverSocket?.close()
         } catch (_: Exception) {
@@ -141,6 +165,7 @@ class TlsSessionServer(
                 } catch (_: Exception) {
                 }
                 activeClientSocket = null
+                activeClientId = null
                 if (running) {
                     onStateChanged(SessionServerState.Listening(boundPort, fpPrefix))
                 }
@@ -278,6 +303,7 @@ class TlsSessionServer(
             }
         )
 
+        activeClientId = clientId
         onStateChanged(SessionServerState.Authenticated(clientName, clientId))
         client.soTimeout = 30_000
 

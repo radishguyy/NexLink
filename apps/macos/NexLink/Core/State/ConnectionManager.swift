@@ -191,6 +191,22 @@ public final class ConnectionManager {
             activeSessions[info.peerDeviceId] = transport
             pinnedPeers = await identityManager.loadPinnedPeers()
 
+            let peerId = info.peerDeviceId
+            transport.onDisconnected = { [weak self] disconnectError in
+                Task { @MainActor [weak self] in
+                    guard let self, self.activeSessions[peerId] === transport else { return }
+                    await self.disconnectNexLinkSession(companionId: peerId)
+                    if let message = disconnectError?.localizedDescription {
+                        if message.localizedCaseInsensitiveContains("unpaired") {
+                            try? await self.identityManager.unpair(deviceId: peerId)
+                            self.pinnedPeers = await self.identityManager.loadPinnedPeers()
+                            self.reconcileDevices()
+                        }
+                        self.lastError = message
+                    }
+                }
+            }
+
             let rtt = try? await transport.ping()
             activeSessionLatencies[info.peerDeviceId] = rtt
             startKeepalive(for: info.peerDeviceId, transport: transport)

@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onUnpairPeer = { peerId ->
                             keystoreIdentity.unpair(peerId)
+                            tlsServer.disconnectPeer(peerId)
                             pinnedPeers = keystoreIdentity.loadPinnedPeers()
                         }
                     )
