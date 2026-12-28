@@ -14,10 +14,17 @@ public struct Device: Identifiable, Codable, Sendable, Equatable, Hashable {
 
     // Runtime connectivity metadata (kept optional & non-secret).
     public var adbSerial: String?
+    public var hardwareSerial: String?
+    public var usbSerial: String?
+    public var wifiSerial: String?
     public var activeLayers: Set<ConnectionLayer>
     public var availableTransports: Set<ConnectionType>
     public var endpointHost: String?
     public var endpointPort: Int?
+    public var companionDeviceId: String?
+    public var companionHost: String?
+    public var companionPort: Int?
+    public var sessionLatencyMs: Int?
     public var lastError: String?
 
     public init(
@@ -31,10 +38,17 @@ public struct Device: Identifiable, Codable, Sendable, Equatable, Hashable {
         connectionState: ConnectionState = .discovered,
         lastSeen: Date = Date(),
         adbSerial: String? = nil,
+        hardwareSerial: String? = nil,
+        usbSerial: String? = nil,
+        wifiSerial: String? = nil,
         activeLayers: Set<ConnectionLayer> = [],
         availableTransports: Set<ConnectionType> = [],
         endpointHost: String? = nil,
         endpointPort: Int? = nil,
+        companionDeviceId: String? = nil,
+        companionHost: String? = nil,
+        companionPort: Int? = nil,
+        sessionLatencyMs: Int? = nil,
         lastError: String? = nil
     ) {
         self.id = id
@@ -47,6 +61,9 @@ public struct Device: Identifiable, Codable, Sendable, Equatable, Hashable {
         self.connectionState = connectionState
         self.lastSeen = lastSeen
         self.adbSerial = adbSerial
+        self.hardwareSerial = hardwareSerial
+        self.usbSerial = usbSerial ?? (connectionType == .usb ? adbSerial : nil)
+        self.wifiSerial = wifiSerial ?? (connectionType == .wifi ? adbSerial : nil)
         self.activeLayers = activeLayers
         var transports = availableTransports
         if connectionType != .unknown {
@@ -55,7 +72,26 @@ public struct Device: Identifiable, Codable, Sendable, Equatable, Hashable {
         self.availableTransports = transports
         self.endpointHost = endpointHost
         self.endpointPort = endpointPort
+        self.companionDeviceId = companionDeviceId
+        self.companionHost = companionHost
+        self.companionPort = companionPort
+        self.sessionLatencyMs = sessionLatencyMs
         self.lastError = lastError
+    }
+
+    /// All currently attached ADB serials for this logical device (USB preferred first).
+    public var availableADBSerials: [(transport: ConnectionType, serial: String)] {
+        var result: [(ConnectionType, String)] = []
+        if let usb = usbSerial {
+            result.append((.usb, usb))
+        }
+        if let wifi = wifiSerial, wifi != usbSerial {
+            result.append((.wifi, wifi))
+        }
+        if result.isEmpty, let fallback = adbSerial {
+            result.append((connectionType, fallback))
+        }
+        return result
     }
 
     public mutating func transition(to next: ConnectionState, error: String? = nil, at timestamp: Date = Date()) {

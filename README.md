@@ -4,18 +4,20 @@
 
 NexLink is a native cross-device connectivity ecosystem connecting Android smartphones with macOS computers — minimal monochrome UI, local-first connectivity, zero unnecessary cloud dependencies, and no Android root access required.
 
-## Active Scope: Milestone 1 — Device Connectivity & Discovery
+## Current Milestones
 
-Milestone 1 establishes a reliable connectivity foundation:
+### Milestone 1 — Device Connectivity & Discovery (Validated)
+- Safe `Process`-based ADB abstraction layer (auto-detection, custom path, multi-device enumeration, `getprop` enrichment, `unauthorized`/`offline`/server-unavailable states).
+- USB & Wireless ADB workflows (distinct pairing vs. connection ports, non-secret `TrustedDeviceStore`).
+- Bonjour / mDNS (`_nexlink._tcp`) discovery via `Network.framework` (macOS) and `NsdManager` (Android) with IPv4-preferred resolution and deduplication.
+- Minimal monochrome SwiftUI app (`NexLinkApp`), Jetpack Compose Android companion, and `nexlink` CLI.
 
-- **ADB Abstraction Layer** (`NexLinkCore`): safe `Process`-based command runner (argument arrays, timeouts, cancellation, no shell interpolation), executable auto-detection & custom path configuration, `adb devices -l` parsing, device property enrichment, and explicit handling of `connected`, `unauthorized`, `offline`, `disconnected`, and server-unavailable states.
-- **USB & Wireless ADB Connectivity**: multi-device enumeration, manual IP/port entry, distinct pairing port & connection port handling, wireless pairing (`adb pair`), wireless connection (`adb connect`), disconnection (`adb disconnect`), and non-secret trusted device metadata persistence.
-- **Bonjour / mDNS Discovery** (`Network.framework`): local `_nexlink._tcp` discovery strictly separated from ADB wireless discovery, TXT metadata validation, disallowed sensitive key stripping, and device deduplication.
-- **Native macOS SwiftUI App** (`apps/macos`): minimal monochrome dashboard (`Overview`, `Devices`, `Connections`, `Settings`) wired to real application state via Swift `Observation`.
-- **Local Development CLI** (`nexlink`): `doctor`, `adb version`, `devices [--watch] [--json]`, `wifi pair`, `wifi connect`, `wifi disconnect`, and `diagnostics [--json]`.
-- **Android Companion App** (`apps/android`): Kotlin + Jetpack Compose minimal monochrome app exposing device identity, local network diagnostics, and `NsdManager`-based `_nexlink._tcp.` discovery advertisement with minimal permissions.
+### Milestone 2 — Authenticated TLS Sessions, Unified Cards & Screen Mirroring (Implemented)
+- **Authenticated Pairing & TLS 1.3 Session Transport**: `TLSSessionTransport` (`Network.framework`) + `DeviceIdentityManager` (macOS Keychain ECDSA P-256) ↔ Android `TlsSessionServer` (`AndroidKeyStore` ECDSA P-256 TLS server), channel-bound signatures, symmetric 6-digit SAS verification, certificate pinning, and keepalive ping/pong RTT.
+- **Unified Multi-Transport Device Cards**: merges simultaneous USB + Wi-Fi ADB attachments for the same physical device (`ro.serialno`) into one logical card while keeping ADB endpoints and companion TLS ports separate.
+- **Screen Mirroring & Remote Input (`scrcpy`, Apache-2.0)**: `ScrcpyExecutableLocator`, `MirroringConfig`, `ScrcpySessionManager`, native SwiftUI `Mirroring` tab, and `nexlink mirror <serial>` CLI command.
 
-Future milestones (NOT implemented in Milestone 1): screen mirroring (evaluating [scrcpy](https://github.com/Genymobile/scrcpy), Apache-2.0), remote mouse/keyboard control, virtual webcam (`CoreMediaIO`), bidirectional file transfer, and notification forwarding.
+Future milestones (NOT implemented yet): virtual webcam (`CoreMediaIO`), bidirectional file transfer, and notification forwarding.
 
 ## Target Platforms
 

@@ -2,12 +2,14 @@ import Foundation
 import Observation
 
 /// Central application state coordinator driving the SwiftUI interface.
-/// All device entries come strictly from real ADB enumeration and Bonjour discovery.
+/// All device entries come strictly from real ADB enumeration, Bonjour discovery, and TLS sessions.
 @Observable
 @MainActor
 public final class ConnectionManager {
     public private(set) var devices: [Device] = []
     public private(set) var trustedDevices: [TrustedDeviceRecord] = []
+    public private(set) var pinnedPeers: [PinnedPeerRecord] = []
+    public private(set) var activePairingPrompt: ActivePairingPrompt?
     public private(set) var adbPath: String?
     public private(set) var adbVersion: ADBVersionInfo?
     public private(set) var adbStatusMessage: String = "Checking ADB…"
@@ -17,6 +19,8 @@ public final class ConnectionManager {
     public private(set) var lastUpdated: Date?
     public private(set) var lastError: String?
     public private(set) var lastSuccessMessage: String?
+
+    public let mirroring: ScrcpySessionManager
 
     public var customADBPath: String {
         didSet {
@@ -33,19 +37,27 @@ public final class ConnectionManager {
     private let adbClient: ADBClient
     private let bonjourBrowser: BonjourBrowser
     private let trustedStore: TrustedDeviceStore
+    private let identityManager: DeviceIdentityManager
     private var registry = DeviceRegistry()
     private var latestADBDevices: [Device] = []
     private var latestBonjourServices: [DiscoveredService] = []
+    private var activeSessions: [String: TLSSessionTransport] = [:]
+    private var activeSessionLatencies: [String: Int?] = [:]
+    private var keepaliveTasks: [String: Task<Void, Never>] = [:]
     private var pollingTask: Task<Void, Never>?
 
     public init(
         adbClient: ADBClient = ADBClient(),
         bonjourBrowser: BonjourBrowser = BonjourBrowser(),
-        trustedStore: TrustedDeviceStore = TrustedDeviceStore()
+        trustedStore: TrustedDeviceStore = TrustedDeviceStore(),
+        identityManager: DeviceIdentityManager = DeviceIdentityManager(),
+        mirroring: ScrcpySessionManager = ScrcpySessionManager()
     ) {
         self.adbClient = adbClient
         self.bonjourBrowser = bonjourBrowser
         self.trustedStore = trustedStore
+        self.identityManager = identityManager
+        self.mirroring = mirroring
         self.customADBPath = UserDefaults.standard.string(forKey: Self.customADBPathKey) ?? ""
 
         configureBonjourCallbacks()
@@ -65,6 +77,8 @@ public final class ConnectionManager {
                 await adbClient.setCustomExecutablePath(customADBPath)
             }
             trustedDevices = await trustedStore.loadAll()
+            pinnedPeers = await identityManager.loadPinnedPeers()
+            await mirroring.refreshAvailability()
             await refreshAll()
         }
 
@@ -84,11 +98,27 @@ public final class ConnectionManager {
         pollingTask?.cancel()
         pollingTask = nil
         bonjourBrowser.stop()
+        mirroring.stopAll()
+        for task in keepaliveTasks.values {
+            task.cancel()
+        }
+        keepaliveTasks.removeAll()
+        let sessionsToClose = Array(activeSessions.values)
+        activeSessions.removeAll()
+        activeSessionLatencies.removeAll()
+        Task {
+            for session in sessionsToClose {
+                await session.disconnect()
+            }
+        }
     }
 
     public func refreshAll() async {
         await refreshADB(silent: false)
         trustedDevices = await trustedStore.loadAll()
+        pinnedPeers = await identityManager.loadPinnedPeers()
+        await mirroring.refreshAvailability()
+        reconcileDevices()
     }
 
     public func refreshADB(silent: Bool = false) async {
@@ -126,6 +156,97 @@ public final class ConnectionManager {
             }
         }
     }
+
+    // MARK: - Authenticated NexLink TLS Session & Pairing (Milestone 2A)
+
+    public func connectOrPairNexLinkSession(for device: Device) async {
+        clearAlerts()
+        guard let companionHost = device.companionHost,
+              let companionPort = device.companionPort,
+              let companionId = device.companionDeviceId else {
+            lastError = "No active _nexlink._tcp companion endpoint found for '\(device.name)'. Ensure NexLink is advertising on Android."
+            return
+        }
+
+        await disconnectNexLinkSession(companionId: companionId)
+
+        isPerformingAction = true
+        defer {
+            isPerformingAction = false
+            activePairingPrompt = nil
+        }
+
+        do {
+            let endpoint = try WirelessEndpoint(host: companionHost, port: companionPort)
+            let transport = TLSSessionTransport(endpoint: endpoint, identityManager: identityManager)
+            try await transport.connect()
+
+            let info = try await transport.performHandshake(allowPairing: true) { [weak self] prompt in
+                Task { @MainActor [weak self] in
+                    self?.activePairingPrompt = prompt
+                }
+            }
+
+            activeSessions[info.peerDeviceId] = transport
+            pinnedPeers = await identityManager.loadPinnedPeers()
+
+            let rtt = try? await transport.ping()
+            activeSessionLatencies[info.peerDeviceId] = rtt
+            startKeepalive(for: info.peerDeviceId, transport: transport)
+            reconcileDevices()
+
+            if info.newlyPaired {
+                lastSuccessMessage = "Paired and authenticated TLS session with \(info.peerDeviceName)."
+            } else {
+                let rttText = rtt.map { " (\($0) ms)" } ?? ""
+                lastSuccessMessage = "Authenticated TLS session with \(info.peerDeviceName)\(rttText)."
+            }
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func disconnectNexLinkSession(companionId: String) async {
+        keepaliveTasks[companionId]?.cancel()
+        keepaliveTasks.removeValue(forKey: companionId)
+        if let session = activeSessions.removeValue(forKey: companionId) {
+            await session.disconnect()
+        }
+        activeSessionLatencies.removeValue(forKey: companionId)
+        reconcileDevices()
+    }
+
+    public func unpairNexLinkPeer(deviceId: String) async {
+        await disconnectNexLinkSession(companionId: deviceId)
+        do {
+            try await identityManager.unpair(deviceId: deviceId)
+            pinnedPeers = await identityManager.loadPinnedPeers()
+            reconcileDevices()
+            lastSuccessMessage = "Unpaired device \(deviceId.prefix(8))… from Keychain."
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    private func startKeepalive(for companionId: String, transport: TLSSessionTransport) {
+        keepaliveTasks[companionId]?.cancel()
+        keepaliveTasks[companionId] = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self else { break }
+                do {
+                    let rtt = try await transport.ping(timeoutSeconds: 6.0)
+                    self.activeSessionLatencies[companionId] = rtt
+                    self.reconcileDevices()
+                } catch {
+                    await self.disconnectNexLinkSession(companionId: companionId)
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: - Wireless ADB Workflows (Milestone 1)
 
     public func pairWirelessDevice(host: String, pairingPortString: String, pairingCode: String) async -> Bool {
         clearAlerts()
@@ -179,6 +300,10 @@ public final class ConnectionManager {
     }
 
     public func reconnect(device: Device) async {
+        if device.companionHost != nil, device.companionPort != nil, device.adbSerial == nil {
+            await connectOrPairNexLinkSession(for: device)
+            return
+        }
         guard let host = device.endpointHost, let port = device.endpointPort else {
             await refreshADB(silent: false)
             return
@@ -188,7 +313,25 @@ public final class ConnectionManager {
 
     public func disconnect(device: Device) async {
         clearAlerts()
-        guard let serial = device.adbSerial else {
+
+        if let companionId = device.companionDeviceId, activeSessions[companionId] != nil {
+            await disconnectNexLinkSession(companionId: companionId)
+        }
+
+        if let wifiSerial = device.wifiSerial {
+            isPerformingAction = true
+            defer { isPerformingAction = false }
+            do {
+                let message = try await adbClient.disconnect(serial: wifiSerial)
+                lastSuccessMessage = message.isEmpty ? "Disconnected \(wifiSerial)." : message
+                await refreshADB(silent: true)
+            } catch {
+                lastError = error.localizedDescription
+            }
+            return
+        }
+
+        guard device.adbSerial != nil else {
             registry.removeDisconnected(id: device.id)
             devices = registry.allDevices
             return
@@ -196,18 +339,6 @@ public final class ConnectionManager {
 
         if device.connectionType == .usb {
             lastError = "USB device '\(device.name)' is physically attached. Unplug the cable or turn off USB debugging to disconnect."
-            return
-        }
-
-        isPerformingAction = true
-        defer { isPerformingAction = false }
-
-        do {
-            let message = try await adbClient.disconnect(serial: serial)
-            lastSuccessMessage = message.isEmpty ? "Disconnected \(serial)." : message
-            await refreshADB(silent: true)
-        } catch {
-            lastError = error.localizedDescription
         }
     }
 
@@ -242,9 +373,12 @@ public final class ConnectionManager {
     }
 
     private func reconcileDevices() {
+        let pairedSet = Set(pinnedPeers.map(\.id))
         devices = registry.reconcile(
             adbDevices: latestADBDevices,
             bonjourServices: latestBonjourServices,
+            pairedCompanionIDs: pairedSet,
+            authenticatedCompanionLatencies: activeSessionLatencies,
             now: Date()
         )
     }

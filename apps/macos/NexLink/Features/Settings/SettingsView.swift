@@ -4,6 +4,7 @@ import NexLinkCore
 public struct SettingsView: View {
     @Bindable public var manager: ConnectionManager
     @State private var draftADBPath: String = ""
+    @State private var draftScrcpyPath: String = ""
 
     public init(manager: ConnectionManager) {
         self.manager = manager
@@ -44,13 +45,45 @@ public struct SettingsView: View {
                 }
 
                 MonochromeCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("scrcpy Executable Path")
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+
+                        Text("Leave empty to auto-detect `scrcpy` from PATH or Homebrew (Apache-2.0).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 8) {
+                            TextField("Auto-detect (e.g. /usr/local/bin/scrcpy)", text: $draftScrcpyPath)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.body, design: .monospaced))
+
+                            Button("Apply") {
+                                manager.mirroring.customScrcpyPath = draftScrcpyPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+
+                            Button("Reset") {
+                                draftScrcpyPath = ""
+                                manager.mirroring.customScrcpyPath = ""
+                            }
+                        }
+
+                        Text("Current status: \(manager.mirroring.statusMessage)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                MonochromeCard {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Security Boundaries (Milestone 1)")
+                        Text("Security Boundaries")
                             .font(.subheadline)
                             .fontWeight(.semibold)
                         Text("• Local-only discovery via Bonjour (_nexlink._tcp) and local ADB.")
-                        Text("• Pairing codes are never logged or persisted in plaintext.")
-                        Text("• Subprocesses execute with explicit argument arrays (no shell interpolation).")
+                        Text("• NexLink sessions use TLS 1.3 + ECDSA P-256 identity keys stored in macOS Keychain & Android Keystore.")
+                        Text("• First-time pairing requires explicit 6-digit SAS code confirmation on Android.")
+                        Text("• All subprocesses (adb, scrcpy) execute with explicit argument arrays (no shell interpolation).")
                         Text("• No root access or macOS security changes required.")
                     }
                     .font(.caption)
@@ -62,6 +95,7 @@ public struct SettingsView: View {
         .navigationTitle("Settings")
         .onAppear {
             draftADBPath = manager.customADBPath
+            draftScrcpyPath = manager.mirroring.customScrcpyPath
         }
     }
 }

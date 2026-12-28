@@ -49,10 +49,45 @@ public struct ConnectionsView: View {
 
                 MonochromeCard {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Wireless Pairing & Connection")
+                        Text("Paired NexLink Peers (TLS 1.3 Keychain Pins)")
                             .font(.subheadline)
                             .fontWeight(.semibold)
-                        Text("ADB connection and NexLink companion discovery remain strictly separated until authenticated pairing arrives in Milestone 2.")
+                        Text("Authenticated NexLink sessions verify each peer's pinned SHA-256 certificate fingerprint over TLS 1.3.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if manager.pinnedPeers.isEmpty {
+                            Text("No paired NexLink peers yet. Click 'Pair TLS' on a discovered companion device.")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            ForEach(manager.pinnedPeers) { peer in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(peer.deviceName)
+                                            .font(.callout)
+                                            .fontWeight(.medium)
+                                        Text("SHA-256: \(peer.serverCertFingerprint.prefix(24))…")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("Unpair") {
+                                        Task { await manager.unpairNexLinkPeer(deviceId: peer.id) }
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MonochromeCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Wireless ADB Pairing & Connection")
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                        Text("Wireless ADB pairing remains strictly separate from NexLink TLS companion pairing.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button("Open Wireless Pairing Sheet", action: onAddDevice)

@@ -95,6 +95,7 @@ public actor ADBClient {
                     device.manufacturer = props.manufacturer
                     device.model = props.model
                     device.name = props.displayName
+                    device.hardwareSerial = props.hardwareSerial
                     device.osVersion = props.androidVersion.hasPrefix("Android ")
                         ? props.androidVersion
                         : "Android \(props.androidVersion)"

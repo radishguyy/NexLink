@@ -38,11 +38,34 @@ public struct DevicesView: View {
                     }
                 } else {
                     ForEach(manager.devices) { device in
+                        let primarySerial = device.availableADBSerials.first?.serial
+                        let isMirroring = primarySerial.map { manager.mirroring.state(forSerial: $0).isActive } ?? false
                         DeviceCardView(
                             device: device,
                             isBusy: manager.isPerformingAction,
+                            isMirroring: isMirroring,
                             onConnect: { Task { await manager.reconnect(device: device) } },
-                            onDisconnect: { Task { await manager.disconnect(device: device) } }
+                            onDisconnect: { Task { await manager.disconnect(device: device) } },
+                            onSessionAction: {
+                                Task {
+                                    if let companionId = device.companionDeviceId,
+                                       device.activeLayers.contains(.authenticatedSession) {
+                                        await manager.disconnectNexLinkSession(companionId: companionId)
+                                    } else {
+                                        await manager.connectOrPairNexLinkSession(for: device)
+                                    }
+                                }
+                            },
+                            onMirror: primarySerial.map { serial in
+                                {
+                                    if isMirroring {
+                                        manager.mirroring.stopMirroring(serial: serial)
+                                    } else {
+                                        let config = MirroringConfig(windowTitle: "NexLink — \(device.name)")
+                                        _ = try? manager.mirroring.startMirroring(serial: serial, config: config, adbPath: manager.adbPath)
+                                    }
+                                }
+                            }
                         )
                     }
                 }

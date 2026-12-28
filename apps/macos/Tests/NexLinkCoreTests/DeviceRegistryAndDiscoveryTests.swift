@@ -316,4 +316,77 @@ final class DeviceRegistryAndDiscoveryTests: XCTestCase {
         let afterRemove = await store.loadAll()
         XCTAssertTrue(afterRemove.isEmpty)
     }
+
+    func testUnifiesUSBAndWiFiDevicesByHardwareSerialAndOverlaysSessionLayer() {
+        var registry = DeviceRegistry()
+        let t0 = Date(timeIntervalSince1970: 2_000)
+
+        let usb = Device(
+            id: "adb:6b293430",
+            name: "REDMI Note 17 Pro 5G",
+            manufacturer: "Xiaomi",
+            model: "2607DRA18G",
+            platform: .android,
+            osVersion: "Android 16",
+            connectionType: .usb,
+            connectionState: .connected,
+            lastSeen: t0,
+            adbSerial: "6b293430",
+            hardwareSerial: "6b293430",
+            activeLayers: [.adbConnection]
+        )
+
+        let wifi = Device(
+            id: "adb:192.168.1.12:41313",
+            name: "REDMI Note 17 Pro 5G",
+            manufacturer: "Xiaomi",
+            model: "2607DRA18G",
+            platform: .android,
+            osVersion: "Android 16",
+            connectionType: .wifi,
+            connectionState: .connected,
+            lastSeen: t0,
+            adbSerial: "192.168.1.12:41313",
+            hardwareSerial: "6b293430",
+            activeLayers: [.adbConnection],
+            endpointHost: "192.168.1.12",
+            endpointPort: 41313
+        )
+
+        let bonjour = DiscoveredService(
+            id: "companion-redmi",
+            serviceName: "NexLink-comp",
+            protocolVersion: "1",
+            displayName: "Xiaomi 2607DRA18G",
+            platform: .android,
+            manufacturer: "Xiaomi",
+            model: "2607DRA18G",
+            osVersion: "16",
+            host: "192.168.1.12",
+            port: 54321,
+            discoveredAt: t0
+        )
+
+        let result = registry.reconcile(
+            adbDevices: [wifi, usb],
+            bonjourServices: [bonjour],
+            pairedCompanionIDs: ["companion-redmi"],
+            authenticatedCompanionLatencies: ["companion-redmi": 4],
+            now: t0
+        )
+
+        XCTAssertEqual(result.count, 1, "Simultaneous USB + Wi-Fi + Bonjour for the same phone must unify into 1 device card")
+        let unified = result[0]
+        XCTAssertEqual(unified.connectionType, .usb)
+        XCTAssertEqual(unified.usbSerial, "6b293430")
+        XCTAssertEqual(unified.wifiSerial, "192.168.1.12:41313")
+        XCTAssertEqual(unified.availableADBSerials.map(\.serial), ["6b293430", "192.168.1.12:41313"])
+        XCTAssertEqual(unified.endpointPort, 41313, "ADB Wi-Fi port must stay distinct from companion TLS port")
+        XCTAssertEqual(unified.companionPort, 54321)
+        XCTAssertEqual(unified.sessionLatencyMs, 4)
+        XCTAssertTrue(unified.activeLayers.contains(.adbConnection))
+        XCTAssertTrue(unified.activeLayers.contains(.discovery))
+        XCTAssertTrue(unified.activeLayers.contains(.nexlinkPairing))
+        XCTAssertTrue(unified.activeLayers.contains(.authenticatedSession))
+    }
 }

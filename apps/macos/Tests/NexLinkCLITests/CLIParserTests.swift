@@ -1,4 +1,5 @@
 import XCTest
+import NexLinkCore
 @testable import NexLinkCLI
 
 final class CLIParserTests: XCTestCase {
@@ -29,6 +30,37 @@ final class CLIParserTests: XCTestCase {
         XCTAssertEqual(disconnect.command, .wifiDisconnect(serial: "192.168.1.42:41235"))
     }
 
+    func testParseSessionAndMirrorCommands() throws {
+        let session = try CLIParser.parse(arguments: ["session", "connect", "192.168.1.12", "51234", "--pair"])
+        XCTAssertEqual(session.command, .sessionConnect(host: "192.168.1.12", port: 51234, allowPairing: true))
+
+        let mirror = try CLIParser.parse(arguments: [
+            "mirror", "6b293430",
+            "--max-size", "1080",
+            "--max-fps", "30",
+            "--bit-rate", "12m",
+            "--stay-awake",
+            "--scrcpy", "/usr/local/bin/scrcpy"
+        ])
+        XCTAssertEqual(mirror.customScrcpyPath, "/usr/local/bin/scrcpy")
+        XCTAssertEqual(
+            mirror.command,
+            .mirror(
+                serial: "6b293430",
+                config: MirroringConfig(
+                    maxSize: .p1080,
+                    maxFPS: .fps30,
+                    bitRate: .mbps12,
+                    stayAwake: true,
+                    turnScreenOff: false,
+                    readOnly: false,
+                    alwaysOnTop: false,
+                    windowTitle: "NexLink — 6b293430"
+                )
+            )
+        )
+    }
+
     func testRejectInvalidCLIInputs() {
         XCTAssertThrowsError(try CLIParser.parse(arguments: []))
         XCTAssertThrowsError(try CLIParser.parse(arguments: ["unknown"]))
@@ -37,5 +69,8 @@ final class CLIParserTests: XCTestCase {
         XCTAssertThrowsError(try CLIParser.parse(arguments: ["wifi", "pair", "192.168.1.42", "37099", "--code", "abc"]))
         XCTAssertThrowsError(try CLIParser.parse(arguments: ["wifi", "disconnect", "-bad"]))
         XCTAssertThrowsError(try CLIParser.parse(arguments: ["adb", "shell"]))
+        XCTAssertThrowsError(try CLIParser.parse(arguments: ["mirror", "6b293430", "--max-fps", "99"]))
+        XCTAssertThrowsError(try CLIParser.parse(arguments: ["mirror", "6b293430", "--bit-rate", "99M"]))
+        XCTAssertThrowsError(try CLIParser.parse(arguments: ["session", "connect", "bad host", "5000"]))
     }
 }

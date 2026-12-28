@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,15 +33,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.nexlink.security.KeystoreIdentity
+import com.nexlink.security.PinnedMacPeer
 import com.nexlink.transport.DiscoveryAdvertiser
 import com.nexlink.transport.DiscoveryState
+import com.nexlink.transport.PendingPairingRequest
+import com.nexlink.transport.SessionServerState
+import com.nexlink.transport.TlsSessionServer
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private lateinit var identity: DeviceIdentity
+    private lateinit var keystoreIdentity: KeystoreIdentity
+    private lateinit var tlsServer: TlsSessionServer
     private lateinit var advertiser: DiscoveryAdvertiser
 
     private var discoveryState by mutableStateOf<DiscoveryState>(DiscoveryState.Stopped)
+    private var sessionState by mutableStateOf<SessionServerState>(SessionServerState.Stopped)
+    private var pendingPairing by mutableStateOf<PendingPairingRequest?>(null)
+    private var pinnedPeers by mutableStateOf<List<PinnedMacPeer>>(emptyList())
     private var networkSnapshot by mutableStateOf(
         LocalNetworkSnapshot(false, false, "Checking…", null)
     )
@@ -48,7 +60,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         identity = DeviceIdentity.fromBuild(loadOrCreateEphemeralId())
+        keystoreIdentity = KeystoreIdentity(this)
+        pinnedPeers = keystoreIdentity.loadPinnedPeers()
         networkSnapshot = NetworkDiagnostics.inspect(this)
+
+        tlsServer = TlsSessionServer(
+            keystoreIdentity = keystoreIdentity,
+            onStateChanged = { state -> runOnUiThread { sessionState = state } },
+            onPairingPrompt = { prompt -> runOnUiThread { pendingPairing = prompt } },
+            onPinnedPeersChanged = { peers -> runOnUiThread { pinnedPeers = peers } }
+        )
+
         advertiser = DiscoveryAdvertiser(this) { state ->
             runOnUiThread { discoveryState = state }
         }
@@ -62,18 +84,73 @@ class MainActivity : ComponentActivity() {
                     CompanionScreen(
                         identity = identity,
                         discoveryState = discoveryState,
+                        sessionState = sessionState,
+                        pinnedPeers = pinnedPeers,
                         networkSnapshot = networkSnapshot,
-                        onStartDiscovery = {
+                        onStartService = {
                             networkSnapshot = NetworkDiagnostics.inspect(this)
-                            advertiser.start(identity)
+                            val tlsPort = tlsServer.start(identity)
+                            if (tlsPort != null) {
+                                advertiser.start(identity, tlsPort)
+                            }
                         },
-                        onStopDiscovery = {
+                        onStopService = {
                             advertiser.stop()
+                            tlsServer.stop()
                         },
                         onRefreshDiagnostics = {
                             networkSnapshot = NetworkDiagnostics.inspect(this)
+                            pinnedPeers = keystoreIdentity.loadPinnedPeers()
+                        },
+                        onUnpairPeer = { peerId ->
+                            keystoreIdentity.unpair(peerId)
+                            pinnedPeers = keystoreIdentity.loadPinnedPeers()
                         }
                     )
+
+                    pendingPairing?.let { prompt ->
+                        AlertDialog(
+                            onDismissRequest = { tlsServer.resolvePairingDecision(false) },
+                            title = {
+                                Text(
+                                    text = "Pair with ${prompt.clientName}?",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Verify this 6-digit code matches the code shown on your Mac before allowing access:",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        text = prompt.sasCode,
+                                        style = MaterialTheme.typography.headlineMedium.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                    Text(
+                                        text = "Key: ${prompt.clientFingerprint.take(20)}…",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(onClick = { tlsServer.resolvePairingDecision(true) }) {
+                                    Text("Allow")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { tlsServer.resolvePairingDecision(false) }) {
+                                    Text("Reject")
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -81,6 +158,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         advertiser.stop()
+        tlsServer.stop()
         super.onDestroy()
     }
 
@@ -98,13 +176,19 @@ class MainActivity : ComponentActivity() {
 private fun CompanionScreen(
     identity: DeviceIdentity,
     discoveryState: DiscoveryState,
+    sessionState: SessionServerState,
+    pinnedPeers: List<PinnedMacPeer>,
     networkSnapshot: LocalNetworkSnapshot,
-    onStartDiscovery: () -> Unit,
-    onStopDiscovery: () -> Unit,
-    onRefreshDiagnostics: () -> Unit
+    onStartService: () -> Unit,
+    onStopService: () -> Unit,
+    onRefreshDiagnostics: () -> Unit,
+    onUnpairPeer: (String) -> Unit
 ) {
-    val isAdvertising = discoveryState is DiscoveryState.Advertising ||
-        discoveryState is DiscoveryState.Starting
+    val isRunning = discoveryState is DiscoveryState.Advertising ||
+        discoveryState is DiscoveryState.Starting ||
+        sessionState is SessionServerState.Listening ||
+        sessionState is SessionServerState.Pairing ||
+        sessionState is SessionServerState.Authenticated
 
     Column(
         modifier = Modifier
@@ -127,22 +211,62 @@ private fun CompanionScreen(
             )
         }
 
-        MonochromeSectionCard(title = "Discovery Service") {
+        MonochromeSectionCard(title = "Discovery & TLS Session") {
             KeyValueLine("Service Type", DeviceIdentity.SERVICE_TYPE, mono = true)
-            KeyValueLine("Status", discoveryState.label)
+            KeyValueLine("Discovery", discoveryState.label)
+            KeyValueLine("TLS Session", sessionState.label)
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (isAdvertising) {
-                    OutlinedButton(onClick = onStopDiscovery) {
-                        Text("Stop Advertising")
+                if (isRunning) {
+                    OutlinedButton(onClick = onStopService) {
+                        Text("Stop Service")
                     }
                 } else {
-                    Button(onClick = onStartDiscovery) {
-                        Text("Start Advertising")
+                    Button(onClick = onStartService) {
+                        Text("Start Service")
                     }
                 }
                 OutlinedButton(onClick = onRefreshDiagnostics) {
                     Text("Refresh")
+                }
+            }
+        }
+
+        MonochromeSectionCard(title = "Paired Macs (${pinnedPeers.size})") {
+            if (pinnedPeers.isEmpty()) {
+                Text(
+                    text = "No paired Macs yet. Start the service and click Pair TLS on your Mac.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                pinnedPeers.forEachIndexed { index, peer ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 6.dp),
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = peer.deviceName,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "SHA-256: ${peer.fingerprint.take(20)}…",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { onUnpairPeer(peer.deviceId) }) {
+                            Text("Unpair")
+                        }
+                    }
                 }
             }
         }
@@ -159,7 +283,7 @@ private fun CompanionScreen(
             KeyValueLine("Network", if (networkSnapshot.isConnected) "Connected" else "Disconnected")
             KeyValueLine("Transport", networkSnapshot.transportLabel)
             KeyValueLine("Local IPv4", networkSnapshot.localIPv4 ?: "Unavailable", mono = true)
-            KeyValueLine("Protocol", "v${DeviceIdentity.PROTOCOL_VERSION}", mono = true)
+            KeyValueLine("Protocol", "TLS 1.3 · v${DeviceIdentity.PROTOCOL_VERSION}", mono = true)
             if (!networkSnapshot.isLocalTransport) {
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
@@ -174,7 +298,7 @@ private fun CompanionScreen(
         }
 
         Text(
-            text = "Milestone 1 exposes minimal discovery metadata only. No camera, screen capture, notification, or file permissions are requested.",
+            text = "Local-only TLS 1.3 pairing backed by AndroidKeyStore. No root access, camera, notification, or file permissions are requested.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

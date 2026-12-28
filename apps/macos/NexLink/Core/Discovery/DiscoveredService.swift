@@ -55,7 +55,10 @@ public struct DiscoveredService: Identifiable, Codable, Sendable, Equatable {
             adbSerial: nil,
             activeLayers: [.discovery],
             endpointHost: host,
-            endpointPort: port
+            endpointPort: port,
+            companionDeviceId: id,
+            companionHost: host,
+            companionPort: port
         )
     }
 }

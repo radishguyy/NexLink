@@ -14,6 +14,7 @@ struct NexLinkCLIEntry {
         }
 
         let client = ADBClient(customExecutablePath: invocation.customADBPath)
+        let scrcpyLocator = ScrcpyExecutableLocator()
 
         switch invocation.command {
         case .help:
@@ -21,7 +22,12 @@ struct NexLinkCLIEntry {
             exit(0)
 
         case .doctor(let json):
-            let exitCode = await runDoctor(client: client, json: json)
+            let exitCode = await runDoctor(
+                client: client,
+                scrcpyLocator: scrcpyLocator,
+                customScrcpyPath: invocation.customScrcpyPath,
+                json: json
+            )
             exit(exitCode)
 
         case .adbVersion(let json):
@@ -44,8 +50,27 @@ struct NexLinkCLIEntry {
             let exitCode = await runWifiDisconnect(client: client, serial: serial)
             exit(exitCode)
 
+        case .sessionConnect(let host, let port, let allowPairing):
+            let exitCode = await runSessionConnect(host: host, port: port, allowPairing: allowPairing)
+            exit(exitCode)
+
+        case .mirror(let serial, let config):
+            let exitCode = await runMirror(
+                serial: serial,
+                config: config,
+                client: client,
+                scrcpyLocator: scrcpyLocator,
+                customScrcpyPath: invocation.customScrcpyPath
+            )
+            exit(exitCode)
+
         case .diagnostics(let json):
-            let exitCode = await runDiagnostics(client: client, json: json)
+            let exitCode = await runDiagnostics(
+                client: client,
+                scrcpyLocator: scrcpyLocator,
+                customScrcpyPath: invocation.customScrcpyPath,
+                json: json
+            )
             exit(exitCode)
         }
     }
@@ -58,6 +83,9 @@ struct NexLinkCLIEntry {
         let adbPath: String?
         let adbVersion: String?
         let adbPlatformToolsVersion: String?
+        let scrcpyAvailable: Bool
+        let scrcpyPath: String?
+        let scrcpyVersion: String?
         let connectedDeviceCount: Int
         let status: String
         let notes: [String]
@@ -69,12 +97,34 @@ struct NexLinkCLIEntry {
         let osVersion: String
         let adbPath: String?
         let adbVersion: ADBVersionInfo?
+        let scrcpyPath: String?
+        let scrcpyVersion: String?
         let bonjourServiceType: String
         let devices: [Device.SchemaSnapshot]
         let errors: [String]
     }
 
-    private static func runDoctor(client: ADBClient, json: Bool) async -> Int32 {
+    private static func inspectScrcpy(
+        locator: ScrcpyExecutableLocator,
+        customPath: String?
+    ) async -> (path: String?, version: String?, error: String?) {
+        do {
+            let path = try locator.locate(customPath: customPath)
+            let runner = ProcessRunner()
+            let result = try await runner.run(executablePath: path, arguments: ["--version"], timeout: 5.0)
+            let info = ScrcpyExecutableLocator.parseVersion(result.stdout, executablePath: path)
+            return (path, info.version, nil)
+        } catch {
+            return (nil, nil, error.localizedDescription)
+        }
+    }
+
+    private static func runDoctor(
+        client: ADBClient,
+        scrcpyLocator: ScrcpyExecutableLocator,
+        customScrcpyPath: String?,
+        json: Bool
+    ) async -> Int32 {
         let arch = currentArchitecture()
         let osVersion = cleanOSVersion()
         var notes: [String] = []
@@ -98,6 +148,11 @@ struct NexLinkCLIEntry {
             notes.append(error.localizedDescription)
         }
 
+        let scrcpy = await inspectScrcpy(locator: scrcpyLocator, customPath: customScrcpyPath)
+        if let scrcpyError = scrcpy.error {
+            notes.append("scrcpy unavailable (mirroring disabled): \(scrcpyError)")
+        }
+
         let healthy = adbPath != nil && versionInfo != nil
         let report = DoctorReport(
             platform: "macOS",
@@ -107,6 +162,9 @@ struct NexLinkCLIEntry {
             adbPath: adbPath,
             adbVersion: versionInfo?.bridgeVersion,
             adbPlatformToolsVersion: versionInfo?.platformToolsVersion,
+            scrcpyAvailable: scrcpy.path != nil,
+            scrcpyPath: scrcpy.path,
+            scrcpyVersion: scrcpy.version,
             connectedDeviceCount: deviceCount,
             status: healthy ? "ok" : "degraded",
             notes: notes
@@ -116,14 +174,16 @@ struct NexLinkCLIEntry {
             printJSON(report)
         } else {
             print("NexLink Doctor")
-            print("  OS:          macOS \(osVersion)")
-            print("  Arch:        \(arch)")
-            print("  ADB Path:    \(adbPath ?? "NOT FOUND")")
-            print("  ADB Version: \(versionInfo?.bridgeVersion ?? "unavailable") (\(versionInfo?.platformToolsVersion ?? "-"))")
-            print("  Connected:   \(deviceCount) device(s)")
-            print("  Status:      \(report.status.uppercased())")
+            print("  OS:             macOS \(osVersion)")
+            print("  Arch:           \(arch)")
+            print("  ADB Path:       \(adbPath ?? "NOT FOUND")")
+            print("  ADB Version:    \(versionInfo?.bridgeVersion ?? "unavailable") (\(versionInfo?.platformToolsVersion ?? "-"))")
+            print("  scrcpy Path:    \(scrcpy.path ?? "NOT FOUND")")
+            print("  scrcpy Version: \(scrcpy.version ?? "unavailable")")
+            print("  Connected:      \(deviceCount) device(s)")
+            print("  Status:         \(report.status.uppercased())")
             for note in notes {
-                print("  Note:        \(note)")
+                print("  Note:           \(note)")
             }
         }
         return healthy ? 0 : 1
@@ -228,7 +288,62 @@ struct NexLinkCLIEntry {
         }
     }
 
-    private static func runDiagnostics(client: ADBClient, json: Bool) async -> Int32 {
+    private static func runSessionConnect(host: String, port: Int, allowPairing: Bool) async -> Int32 {
+        do {
+            let endpoint = try WirelessEndpoint(host: host, port: port)
+            let transport = TLSSessionTransport(endpoint: endpoint)
+            try await transport.connect()
+            let info = try await transport.performHandshake(allowPairing: allowPairing) { prompt in
+                print("Pairing verification code for \(prompt.deviceName): \(prompt.sasCode)")
+                print("Confirm this 6-digit code matches your Android device and tap Allow.")
+                fflush(stdout)
+            }
+            let rtt = try await transport.ping()
+            print("Authenticated TLS session with \(info.peerDeviceName) (\(info.peerDeviceId)) — ping RTT: \(rtt) ms")
+            await transport.disconnect()
+            return 0
+        } catch {
+            printError(error.localizedDescription)
+            return 1
+        }
+    }
+
+    private static func runMirror(
+        serial: String,
+        config: MirroringConfig,
+        client: ADBClient,
+        scrcpyLocator: ScrcpyExecutableLocator,
+        customScrcpyPath: String?
+    ) async -> Int32 {
+        do {
+            let executable = try scrcpyLocator.locate(customPath: customScrcpyPath)
+            let args = try config.buildArguments(forSerial: serial)
+            let adbPath = try? await client.executablePath()
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = args
+            var env = ProcessInfo.processInfo.environment
+            if let adbPath {
+                env["ADB"] = adbPath
+            }
+            process.environment = env
+
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus
+        } catch {
+            printError(error.localizedDescription)
+            return 1
+        }
+    }
+
+    private static func runDiagnostics(
+        client: ADBClient,
+        scrcpyLocator: ScrcpyExecutableLocator,
+        customScrcpyPath: String?,
+        json: Bool
+    ) async -> Int32 {
         var errors: [String] = []
         var adbPath: String?
         var versionInfo: ADBVersionInfo?
@@ -242,6 +357,8 @@ struct NexLinkCLIEntry {
             errors.append(error.localizedDescription)
         }
 
+        let scrcpy = await inspectScrcpy(locator: scrcpyLocator, customPath: customScrcpyPath)
+
         let formatter = ISO8601DateFormatter()
         let report = DiagnosticsReport(
             timestamp: formatter.string(from: Date()),
@@ -249,6 +366,8 @@ struct NexLinkCLIEntry {
             osVersion: cleanOSVersion(),
             adbPath: adbPath,
             adbVersion: versionInfo,
+            scrcpyPath: scrcpy.path,
+            scrcpyVersion: scrcpy.version,
             bonjourServiceType: ServiceTXTParser.serviceType,
             devices: devices.map { $0.schemaSnapshot() },
             errors: errors
@@ -258,12 +377,14 @@ struct NexLinkCLIEntry {
             printJSON(report)
         } else {
             print("NexLink Diagnostics (\(report.timestamp))")
-            print("  Architecture: \(report.architecture)")
-            print("  macOS:        \(report.osVersion)")
-            print("  ADB Path:     \(report.adbPath ?? "NOT FOUND")")
-            print("  ADB Version:  \(report.adbVersion?.bridgeVersion ?? "unavailable")")
-            print("  Bonjour Type: \(report.bonjourServiceType)")
-            print("  Devices:      \(report.devices.count)")
+            print("  Architecture:   \(report.architecture)")
+            print("  macOS:          \(report.osVersion)")
+            print("  ADB Path:       \(report.adbPath ?? "NOT FOUND")")
+            print("  ADB Version:    \(report.adbVersion?.bridgeVersion ?? "unavailable")")
+            print("  scrcpy Path:    \(report.scrcpyPath ?? "NOT FOUND")")
+            print("  scrcpy Version: \(report.scrcpyVersion ?? "unavailable")")
+            print("  Bonjour Type:   \(report.bonjourServiceType)")
+            print("  Devices:        \(report.devices.count)")
             for device in report.devices {
                 print("    - \(device.name) [\(device.connectionType.rawValue), \(device.connectionState.rawValue)] (\(device.id))")
             }

@@ -2,34 +2,36 @@
 
 ## Core Principles
 
-1. **Local-only connectivity**: Discovery uses link-local mDNS (`_nexlink._tcp` on `local.`) and local ADB. No cloud services are contacted.
+1. **Local-only connectivity**: Discovery uses link-local mDNS (`_nexlink._tcp` on `local.`), local ADB, and local LAN TLS 1.3 sessions. No cloud services are contacted.
 2. **Least privilege**: No Android root access is required. The Android companion requests only `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, and `CHANGE_WIFI_MULTICAST_STATE`.
-3. **Zero shell interpolation**: All subprocesses execute via `Foundation.Process` with explicit `executableURL` and argument arrays (`[String]`), never `/bin/sh -c`.
-4. **Input validation**: Hosts (IPv4/IPv6/RFC 1123 subset), TCP ports (`1...65535`), 6-digit pairing codes, and ADB serials are strictly validated via `InputValidator`.
-5. **No plaintext secret persistence**: Pairing codes are never `Codable`, never written to disk, and redacted in `NexLinkLogger` and `WirelessPairingRequest.description`.
-6. **File permissions**: `TrustedDeviceStore` stores non-secret metadata only, with POSIX mode `0600`.
-7. **Keychain readiness**: `KeychainStore` wraps macOS Security framework with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` for future Milestone 2 session credentials.
-8. **Separation of trust**: Bonjour discovery and ADB visibility are never conflated with an authenticated NexLink session.
+3. **Zero shell interpolation**: All subprocesses (`adb`, `scrcpy`) execute via `Foundation.Process` with explicit `executableURL` and argument arrays (`[String]`), never `/bin/sh -c`.
+4. **Hardware-backed & OS-backed key storage**:
+   - **macOS**: ECDSA P-256 identity private key and pinned Android peer SHA-256 certificate fingerprints live in macOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) via `KeychainStore` / `DeviceIdentityManager`.
+   - **Android**: ECDSA P-256 TLS server keypair & X.509 certificate live in `AndroidKeyStore` via `KeystoreIdentity`.
+5. **Channel-bound mutual authentication**:
+   - The macOS client verifies the TLS leaf certificate SHA-256 matches the challenge's claimed fingerprint and signs `nexlink-auth-v1:<serverCertFingerprint>:<nonceBase64>`, preventing MITM credential forwarding.
+   - First-time pairing requires comparing a symmetric 6-digit SAS code derived from both peer fingerprints and explicitly tapping **Allow** on Android.
+   - Certificate fingerprint changes for a previously pinned peer trigger `TLSSessionError.certificateFingerprintMismatch` and abort the session.
+6. **No plaintext secret persistence**: Wireless ADB pairing codes are never `Codable`, never written to disk, and redacted in `NexLinkLogger` and `WirelessPairingRequest.description`. `TrustedDeviceStore` writes non-secret metadata only with POSIX mode `0600`.
+7. **Strict layer separation**: Bonjour discovery and ADB visibility are never conflated with `nexlinkPairing` or `authenticatedSession`.
 
-## Threat Model (Milestone 1)
+## Threat Model
 
 | Threat | Mitigation |
 |--------|------------|
-| Command injection via IP, port, or serial input | Strict allow-list validation + `Process` argument arrays (no shell). |
-| Pairing code leakage via logs or crash dumps | `WirelessPairingRequest` is non-`Codable`, custom description redacts code, `NexLinkLogger.redactedArguments` scrubs `pair` and `--code`, SwiftUI uses `SecureField` and clears state after pairing, CLI supports interactive stdin input. |
-| Malicious mDNS peer spoofing TXT fields | Strict TXT parser checks protocol version, ID charset/length, platform enum, and strips disallowed sensitive keys. |
+| Command injection via IP, port, serial, or window title | Strict allow-list validation (`InputValidator`, `MirroringConfig`) + `Process` argument arrays (no shell). |
+| LAN MITM / rogue peer spoofing `_nexlink._tcp` | TLS 1.3 encryption + leaf certificate SHA-256 pinning + symmetric 6-digit SAS verification + channel-bound ECDSA challenge signature. |
+| Memory exhaustion via malicious TCP peer | `SessionFrameCodec` caps frame length at `1 MiB` (`1_048_576` bytes) and enforces read timeouts. |
+| Pairing code leakage via logs or crash dumps | `WirelessPairingRequest` is non-`Codable`, `NexLinkLogger.redactedArguments` scrubs `pair`/`--code`, SwiftUI uses `SecureField`, CLI supports interactive stdin. |
 | Unintended ADB port exposure | NexLink never advertises ADB ports on `_nexlink._tcp`, never runs `adb tcpip 5555`, and never enables USB/Wireless debugging silently. |
-| Hung subprocess blocking UI or CLI | `ProcessRunner` enforces timeouts, cooperative cancellation, concurrent stdout/stderr draining, and SIGTERM -> SIGKILL cleanup. |
+| Hung subprocess blocking UI or CLI | `ProcessRunner` enforces timeouts, cooperative cancellation, concurrent stdout/stderr draining, and SIGTERM → SIGKILL cleanup. |
+
+## Third-Party Tooling (`scrcpy`)
+
+- NexLink invokes a user-installed local `scrcpy` binary ([Genymobile/scrcpy](https://github.com/Genymobile/scrcpy), **Apache-2.0 License**) rather than bundling opaque binaries in the repository.
+- Every mirroring invocation targets an explicit validated serial (`--serial <serial>`) so multiple attached Android devices are never chosen ambiguously.
+- Enabling **Read-Only** passes `--no-control` and suppresses `--stay-awake` / `--turn-screen-off`.
 
 ## ADB Security Implications
 
-- ADB grants powerful shell and debugging capabilities on the connected Android device.
-- Only authorize trusted Macs when prompted on Android.
-- On untrusted/public Wi-Fi networks, keep Android **Wireless debugging** disabled.
-- NexLink never disables macOS Gatekeeper, SIP, or firewall protections.
-- NexLink never runs `adb` against public internet addresses intentionally; wireless pairing is intended strictly for private local networks.
-
-## Limitations (Milestone 1)
-
-- End-to-end TLS-authenticated NexLink application sessions are not yet implemented (scheduled for Milestone 2).
-- `nexlink wifi pair --code <6-digits>` accepts the code via CLI flag for scripting; omitting `--code` is preferred interactively so the code is not visible in process arguments (`ps`).
+- ADB grants shell and debugging access to the connected Android device. Only authorize trusted Macs, keep Wireless debugging disabled on untrusted public networks, and never disable macOS SIP, Gatekeeper, or firewall protections.

@@ -1,7 +1,8 @@
 import Foundation
 
-/// Pure state reconciliation engine that merges ADB devices and Bonjour-discovered services
-/// without duplicating entries or losing track of recently disconnected devices.
+/// Pure state reconciliation engine that merges ADB devices (unifying USB + Wi-Fi for the same
+/// `ro.serialno`) and Bonjour-discovered services without duplicating entries or conflating
+/// ADB attachment with an authenticated NexLink TLS session.
 public struct DeviceRegistry: Sendable {
     public private(set) var devicesByID: [String: Device] = [:]
 
@@ -19,18 +20,34 @@ public struct DeviceRegistry: Sendable {
     public mutating func reconcile(
         adbDevices: [Device],
         bonjourServices: [DiscoveredService],
+        pairedCompanionIDs: Set<String> = [],
+        authenticatedCompanionLatencies: [String: Int?] = [:],
         now: Date = Date()
     ) -> [Device] {
-        let activeADBIDs = Set(adbDevices.map(\.id))
+        // 0. Unify simultaneous USB + Wi-Fi ADB connections sharing the exact same non-empty `hardwareSerial`.
+        let unifiedADB = Self.unifyADBDevicesByHardwareSerial(adbDevices)
+        let activeADBIDs = Set(unifiedADB.map(\.id))
         var activeBonjourIDs = Set<String>()
 
+        // Remove stale standalone Wi-Fi entries that got absorbed into a unified hardware-serial USB entry.
+        let absorbedWifiSerials = Set(unifiedADB.compactMap { device -> String? in
+            guard device.usbSerial != nil, let wifi = device.wifiSerial else { return nil }
+            return "adb:\(wifi)"
+        })
+        for absorbedID in absorbedWifiSerials {
+            devicesByID.removeValue(forKey: absorbedID)
+        }
+
         // 1. Update or insert ADB devices.
-        for incoming in adbDevices {
+        for incoming in unifiedADB {
             if var existing = devicesByID[incoming.id] {
                 existing.connectionType = incoming.connectionType
                 existing.adbSerial = incoming.adbSerial
+                existing.hardwareSerial = incoming.hardwareSerial ?? existing.hardwareSerial
+                existing.usbSerial = incoming.usbSerial
+                existing.wifiSerial = incoming.wifiSerial
                 existing.activeLayers.insert(.adbConnection)
-                existing.availableTransports.insert(incoming.connectionType)
+                existing.availableTransports = incoming.availableTransports
                 existing.endpointHost = incoming.endpointHost ?? existing.endpointHost
                 existing.endpointPort = incoming.endpointPort ?? existing.endpointPort
                 if incoming.manufacturer != "Unknown" { existing.manufacturer = incoming.manufacturer }
@@ -51,8 +68,17 @@ public struct DeviceRegistry: Sendable {
             if existing.connectionState != .disconnected {
                 existing.transition(to: .disconnected, error: nil, at: now)
                 existing.activeLayers.remove(.adbConnection)
+                existing.usbSerial = nil
+                existing.wifiSerial = nil
                 devicesByID[id] = existing
             }
+        }
+
+        // Clear stale Bonjour layer/companion endpoint before re-applying currently visible Bonjour services.
+        for (id, var existing) in devicesByID where id.hasPrefix("adb:") {
+            existing.activeLayers.remove(.discovery)
+            existing.availableTransports.remove(.bonjour)
+            devicesByID[id] = existing
         }
 
         // 3. Reconcile Bonjour services (deduplicate against an ADB device if host matches,
@@ -66,6 +92,9 @@ public struct DeviceRegistry: Sendable {
                 var matched = devicesByID[matchID]!
                 matched.activeLayers.insert(.discovery)
                 matched.availableTransports.insert(.bonjour)
+                matched.companionDeviceId = service.id
+                matched.companionHost = service.host ?? matched.companionHost
+                matched.companionPort = service.port ?? matched.companionPort
                 if matched.manufacturer == "Unknown", service.manufacturer != "Unknown" {
                     matched.manufacturer = service.manufacturer
                 }
@@ -80,7 +109,6 @@ public struct DeviceRegistry: Sendable {
                 }
                 matched.lastSeen = now
                 devicesByID[matchID] = matched
-                // Remove standalone duplicate if previously added.
                 devicesByID.removeValue(forKey: bonjourID)
                 continue
             }
@@ -92,6 +120,9 @@ public struct DeviceRegistry: Sendable {
                 existing.osVersion = Self.normalizeOSVersion(service.osVersion)
                 existing.endpointHost = service.host ?? existing.endpointHost
                 existing.endpointPort = service.port ?? existing.endpointPort
+                existing.companionDeviceId = service.id
+                existing.companionHost = service.host ?? existing.companionHost
+                existing.companionPort = service.port ?? existing.companionPort
                 existing.activeLayers.insert(.discovery)
                 existing.availableTransports.insert(.bonjour)
                 existing.transition(to: .discovered, error: nil, at: now)
@@ -106,11 +137,90 @@ public struct DeviceRegistry: Sendable {
             devicesByID.removeValue(forKey: id)
         }
 
+        // 5. Overlay explicit NexLink TLS pairing & authenticated session layers (strictly separate from ADB).
+        for (id, var device) in devicesByID {
+            device.activeLayers.remove(.nexlinkPairing)
+            device.activeLayers.remove(.authenticatedSession)
+            device.sessionLatencyMs = nil
+
+            if let companionId = device.companionDeviceId {
+                if pairedCompanionIDs.contains(companionId) {
+                    device.activeLayers.insert(.nexlinkPairing)
+                }
+                if let latencyEntry = authenticatedCompanionLatencies[companionId] {
+                    device.activeLayers.insert(.nexlinkPairing)
+                    device.activeLayers.insert(.authenticatedSession)
+                    device.sessionLatencyMs = latencyEntry
+                    if device.connectionState == .discovered {
+                        device.transition(to: .connected, error: nil, at: now)
+                    }
+                }
+            }
+            devicesByID[id] = device
+        }
+
         return allDevices
     }
 
     public mutating func removeDisconnected(id: String) {
         devicesByID.removeValue(forKey: id)
+    }
+
+    /// Merges simultaneous USB + Wi-Fi ADB devices that report the exact same non-empty `hardwareSerial` (`ro.serialno`).
+    static func unifyADBDevicesByHardwareSerial(_ devices: [Device]) -> [Device] {
+        var result: [Device] = []
+        var indexByHardwareSerial: [String: Int] = [:]
+
+        for incoming in devices {
+            guard let hw = incoming.hardwareSerial?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !hw.isEmpty else {
+                result.append(incoming)
+                continue
+            }
+
+            let key = hw.lowercased()
+            guard let existingIndex = indexByHardwareSerial[key] else {
+                indexByHardwareSerial[key] = result.count
+                result.append(incoming)
+                continue
+            }
+
+            var merged = result[existingIndex]
+            let incomingIsUSB = incoming.connectionType == .usb
+            let mergedIsUSB = merged.connectionType == .usb
+
+            if incomingIsUSB && !mergedIsUSB {
+                // Promote USB as primary ID/transport while retaining Wi-Fi serial & host/port.
+                let wifiSerial = merged.wifiSerial ?? merged.adbSerial
+                let wifiHost = merged.endpointHost
+                let wifiPort = merged.endpointPort
+
+                var promoted = incoming
+                promoted.usbSerial = incoming.usbSerial ?? incoming.adbSerial
+                promoted.wifiSerial = wifiSerial
+                promoted.endpointHost = wifiHost ?? incoming.endpointHost
+                promoted.endpointPort = wifiPort ?? incoming.endpointPort
+                promoted.availableTransports.formUnion(merged.availableTransports)
+                promoted.activeLayers.formUnion(merged.activeLayers)
+                if promoted.manufacturer == "Unknown" { promoted.manufacturer = merged.manufacturer }
+                if promoted.model == "Unknown" { promoted.model = merged.model }
+                if promoted.osVersion == "Unknown" { promoted.osVersion = merged.osVersion }
+                result[existingIndex] = promoted
+            } else {
+                merged.usbSerial = merged.usbSerial ?? incoming.usbSerial
+                merged.wifiSerial = merged.wifiSerial ?? incoming.wifiSerial
+                merged.endpointHost = merged.endpointHost ?? incoming.endpointHost
+                merged.endpointPort = merged.endpointPort ?? incoming.endpointPort
+                merged.availableTransports.formUnion(incoming.availableTransports)
+                merged.activeLayers.formUnion(incoming.activeLayers)
+                if merged.manufacturer == "Unknown" { merged.manufacturer = incoming.manufacturer }
+                if merged.model == "Unknown" { merged.model = incoming.model }
+                if merged.osVersion == "Unknown" { merged.osVersion = incoming.osVersion }
+                result[existingIndex] = merged
+            }
+        }
+
+        return result
     }
 
     private func matchingADBDeviceID(for service: DiscoveredService) -> String? {
@@ -128,11 +238,9 @@ public struct DeviceRegistry: Sendable {
             }
         }
 
-        // 2. Fallback match: only when Bonjour host is unresolved or IPv6 link-local (e.g. fe80::...%en0).
-        // Avoids merging two different devices that resolved to distinct IPv4 addresses.
-        guard Self.allowsMetadataFallback(forHost: service.host),
-              service.manufacturer != "Unknown",
-              service.model != "Unknown" else {
+        // 2. Fallback match: only when Bonjour host is unresolved or IPv6 link-local (e.g. fe80::...%en0),
+        // OR when the only matching connected ADB device is USB-only (no Wi-Fi IP yet).
+        guard service.manufacturer != "Unknown", service.model != "Unknown" else {
             return nil
         }
 
@@ -152,14 +260,23 @@ public struct DeviceRegistry: Sendable {
             return true
         }
 
-        // Prefer a unique Wi-Fi ADB candidate first; avoid guessing if multiple distinct Wi-Fi hosts match.
-        let wifiCandidates = candidates.filter { $0.connectionType == .wifi }
-        if !wifiCandidates.isEmpty {
-            let distinctHosts = Set(wifiCandidates.compactMap { $0.endpointHost.map(Self.normalizeHost) })
-            return distinctHosts.count == 1 ? wifiCandidates.first?.id : nil
+        if Self.allowsMetadataFallback(forHost: service.host) {
+            let wifiCandidates = candidates.filter { $0.connectionType == .wifi || $0.wifiSerial != nil }
+            if !wifiCandidates.isEmpty {
+                let distinctHosts = Set(wifiCandidates.compactMap { $0.endpointHost.map(Self.normalizeHost) })
+                return distinctHosts.count == 1 ? wifiCandidates.first?.id : nil
+            }
+            return candidates.count == 1 ? candidates.first?.id : nil
         }
 
-        return candidates.count == 1 ? candidates.first?.id : nil
+        // If service resolved to a real IPv4 address, allow merging ONLY into a single USB-only ADB device
+        // that has no conflicting IPv4 endpoint of its own.
+        let usbOnlyCandidates = candidates.filter { $0.endpointHost == nil && $0.usbSerial != nil }
+        if usbOnlyCandidates.count == 1 && candidates.count == 1 {
+            return usbOnlyCandidates.first?.id
+        }
+
+        return nil
     }
 
     static func normalizeHost(_ rawHost: String) -> String {

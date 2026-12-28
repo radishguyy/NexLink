@@ -5,6 +5,7 @@ import NexLinkFeatures
 enum SidebarDestination: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case devices = "Devices"
+    case mirroring = "Mirroring"
     case connections = "Connections"
     case settings = "Settings"
 
@@ -14,6 +15,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
         switch self {
         case .overview: "square.grid.2x2"
         case .devices: "iphone"
+        case .mirroring: "rectangle.on.rectangle"
         case .connections: "link"
         case .settings: "gearshape"
         }
@@ -46,6 +48,8 @@ struct NexLinkApp: App {
                         DevicesView(manager: manager) {
                             showAddDeviceSheet = true
                         }
+                    case .mirroring:
+                        MirroringView(manager: manager)
                     case .connections:
                         ConnectionsView(manager: manager) {
                             showAddDeviceSheet = true
@@ -54,7 +58,7 @@ struct NexLinkApp: App {
                         SettingsView(manager: manager)
                     }
                 }
-                .frame(minWidth: 540, minHeight: 420)
+                .frame(minWidth: 560, minHeight: 440)
             }
             .sheet(isPresented: $showAddDeviceSheet) {
                 AddDeviceSheet(manager: manager)
@@ -66,6 +70,6 @@ struct NexLinkApp: App {
                 manager.stop()
             }
         }
-        .defaultSize(width: 860, height: 560)
+        .defaultSize(width: 900, height: 600)
     }
 }

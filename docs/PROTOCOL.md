@@ -1,8 +1,6 @@
-# Protocol Specification (Milestone 1)
+# Protocol Specification
 
-Milestone 1 defines local discovery metadata and conceptual device models only. It does **not** implement the final encrypted application wire protocol (scheduled for Milestone 2).
-
-## Bonjour / mDNS Service Discovery
+## 1. Bonjour / mDNS Service Discovery (`_nexlink._tcp`)
 
 - **Service Type**: `_nexlink._tcp` (Android `NsdManager` uses `_nexlink._tcp.`)
 - **Domain**: `local.`
@@ -19,41 +17,48 @@ Milestone 1 defines local discovery metadata and conceptual device models only. 
 | `name` | No | 63 | User-facing device display name. |
 | `mfr` | No | 48 | Manufacturer name (e.g., `Xiaomi`). |
 | `model` | No | 48 | Hardware model identifier. |
-| `os` | No | 24 | OS release version (e.g., `15`). |
+| `os` | No | 24 | OS release version (e.g., `16`). |
 
 ### Disallowed TXT Keys
 
-The following keys must **never** be advertised and are actively stripped on receipt by `ServiceTXTParser`:
-
-`pairingCode`, `secret`, `token`, `adbPort`, `serial`, `imei`
+Never advertised and actively stripped on receipt by `ServiceTXTParser`:
+`pairingCode`, `secret`, `token`, `adbPort`, `serial`, `imei`.
 
 ADB wireless discovery remains strictly separate from `_nexlink._tcp`.
 
-## Conceptual Device Model
+---
+
+## 2. Authenticated Session Protocol v1 (Milestone 2A)
+
+Canonical spec: [packages/protocol/session-protocol.json](../packages/protocol/session-protocol.json)
+
+### Transport & Framing
+- **Server**: Android companion app binds an `SSLServerSocket` (TLS 1.3 preferred, TLS 1.2 fallback) using an `AndroidKeyStore`-backed ECDSA P-256 keypair and self-signed X.509 certificate, and advertises that exact port via `_nexlink._tcp.`.
+- **Client**: macOS `TLSSessionTransport` (`Network.framework` `NWConnection` + `NWProtocolTLS.Options`) captures the peer's leaf X.509 certificate SHA-256 fingerprint (`serverCertFingerprint`).
+- **Framing**: 4-byte big-endian unsigned payload length followed by a UTF-8 JSON envelope (`maxPayloadBytes = 1 MiB`).
+
+### Channel-Bound Handshake & SAS Pairing
+
+1. **Server → Client (`auth.challenge`)**: sends `deviceId`, `deviceName`, `fingerprint` (`serverCertFingerprint`), and a fresh 32-byte random `nonceBase64`.
+2. **Channel Binding Check (Client)**: Mac verifies `claimedFingerprint == observedTlsLeafCertFingerprint`. If a different fingerprint is already pinned for `deviceId` in macOS Keychain, the connection is aborted immediately.
+3. **Client Identity & Signature**: Mac signs `nexlink-auth-v1:<serverCertFingerprint>:<nonceBase64>` using its Keychain-stored ECDSA P-256 private key (`SHA256withECDSA`, ASN.1 DER) and sends `auth.response` with its X.509 SubjectPublicKeyInfo DER public key (`publicKeyDerBase64`), `fingerprint = SHA256(publicKeyDer)`, and `signatureDerBase64`.
+4. **Signature Verification (Server)**: Android checks `SHA256(publicKeyDer) == fingerprint` and verifies the ASN.1 DER ECDSA signature against the exact `serverCertFingerprint` and `nonceBase64`.
+5. **Explicit First-Time Pairing (6-Digit SAS)**:
+   - If the Mac's `(deviceId, fingerprint)` is not yet pinned on Android, both devices compute:
+     `SAS = bigEndianUInt32(SHA256("nexlink-sas-v1:" + min(fpA, fpB) + ":" + max(fpA, fpB))[0..3]) % 1_000_000` (zero-padded to 6 digits).
+   - Both devices display the identical 6-digit code. The user explicitly taps **Allow** (or **Reject**) on Android within 60 seconds.
+   - On approval, Android pins the Mac's public key fingerprint and sends `pair.confirm`; macOS pins `serverCertFingerprint` in macOS Keychain and sends `session.hello`.
+6. **Authenticated Session**: Android replies `session.ack` (`authenticated: true`, `capabilities: ["ping"]`). Subsequent reconnects with pinned peers authenticate automatically without re-pairing.
+7. **Keepalive**: macOS sends `session.ping` every 10 seconds and measures round-trip latency from `session.pong`.
+
+---
+
+## 3. Conceptual Device Model
 
 Canonical schema: [packages/protocol/device.schema.json](../packages/protocol/device.schema.json)
 
-```json
-{
-  "id": "adb:EXAMPLE01",
-  "name": "Redmi Note 17 Pro 5G",
-  "manufacturer": "Xiaomi",
-  "model": "25090RA98G",
-  "platform": "android",
-  "osVersion": "Android 15",
-  "connectionType": "usb",
-  "connectionState": "connected",
-  "lastSeen": "2026-12-29T00:00:00Z"
-}
-```
-
-### Enumerations
-
+Enumerations:
 - `DevicePlatform`: `android`, `macos`, `unknown`
 - `ConnectionType`: `usb`, `wifi`, `bonjour`, `unknown`
 - `ConnectionState`: `discovered`, `connecting`, `connected`, `unauthorized`, `offline`, `disconnected`, `error`
-
-## Wireless Pairing Model (Milestone 1 vs. Future)
-
-- **Milestone 1 (ADB Wireless Debugging)**: Pairing uses Android's built-in `adb pair <ip>:<pairing-port> <code>`, followed by a separate `adb connect <ip>:<connection-port>`. NexLink strictly distinguishes pairing port and connection port and never persists the pairing code.
-- **Milestone 2+ (Native NexLink Session)**: Explicit user-approved pairing with mutual authentication, TLS 1.3 transport, and credential storage in macOS Keychain / Android Keystore.
+- `ConnectionLayer`: `discovery`, `adbConnection`, `nexlinkPairing`, `authenticatedSession`

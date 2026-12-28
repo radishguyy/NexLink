@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nexlink.local/schemas/session-protocol.json",
+  "title": "NexLink Authenticated Session Protocol v1",
+  "description": "Length-prefixed UTF-8 JSON framing over TLS 1.3 with channel-bound ECDSA P-256 authentication and 6-digit SAS pairing.",
+  "version": 1,
+  "framing": {
+    "headerBytes": 4,
+    "byteOrder": "big-endian",
+    "maxPayloadBytes": 1048576,
+    "encoding": "utf-8-json"
+  },
+  "cryptography": {
+    "transport": "TLS 1.3 (AndroidKeyStore ECDSA P-256 server cert)",
+    "clientIdentity": "ECDSA P-256 (X.509 SubjectPublicKeyInfo DER stored in macOS Keychain)",
+    "signatureAlgorithm": "SHA256withECDSA (ASN.1 DER)",
+    "signatureDomain": "nexlink-auth-v1:<serverCertFingerprintHex>:<nonceBase64>",
+    "sasDomain": "nexlink-sas-v1:<min(fpA,fpB)>:<max(fpA,fpB)>",
+    "sasFormula": "bigEndianUInt32(SHA256(sasDomain)[0..3]) % 1000000, zero-padded to 6 digits"
+  },
+  "messageTypes": [
+    "auth.challenge",
+    "auth.response",
+    "pair.confirm",
+    "pair.reject",
+    "session.hello",
+    "session.ack",
+    "session.ping",
+    "session.pong",
+    "session.error"
+  ],
+  "keepalive": {
+    "pingIntervalSeconds": 10,
+    "idleTimeoutSeconds": 30
+  }
+}

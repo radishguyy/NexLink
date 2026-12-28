@@ -5,7 +5,6 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import com.nexlink.app.DeviceIdentity
-import java.net.ServerSocket
 
 sealed interface DiscoveryState {
     data object Stopped : DiscoveryState
@@ -24,7 +23,7 @@ sealed interface DiscoveryState {
 
 /**
  * Advertises a lightweight Bonjour-compatible `_nexlink._tcp.` service using Android NsdManager.
- * Exposes only minimal discovery metadata and NEVER advertises ADB ports or pairing secrets.
+ * Points to the active TLS session server port and NEVER advertises ADB ports or pairing secrets.
  */
 class DiscoveryAdvertiser(
     private val context: Context,
@@ -38,32 +37,26 @@ class DiscoveryAdvertiser(
             ?.apply { setReferenceCounted(false) }
 
     private var registrationListener: NsdManager.RegistrationListener? = null
-    private var placeholderSocket: ServerSocket? = null
     private var isRegistered = false
 
-    fun start(identity: DeviceIdentity) {
+    fun start(identity: DeviceIdentity, tlsPort: Int) {
         if (registrationListener != null) return
         val manager = nsdManager
         if (manager == null) {
             onStateChanged(DiscoveryState.Error("NsdManager unavailable on this device."))
             return
         }
-
-        onStateChanged(DiscoveryState.Starting)
-
-        val socket = try {
-            ServerSocket(0)
-        } catch (ex: Exception) {
-            onStateChanged(DiscoveryState.Error("Failed to bind local discovery port: ${ex.message}"))
+        if (tlsPort !in 1..65535) {
+            onStateChanged(DiscoveryState.Error("Invalid TLS port ($tlsPort)."))
             return
         }
-        placeholderSocket = socket
-        val boundPort = socket.localPort
+
+        onStateChanged(DiscoveryState.Starting)
 
         val serviceInfo = NsdServiceInfo().apply {
             serviceName = "NexLink-${identity.id.take(8)}"
             serviceType = DeviceIdentity.SERVICE_TYPE
-            port = boundPort
+            port = tlsPort
             identity.toTxtRecords().forEach { (key, value) ->
                 setAttribute(key, value)
             }
@@ -72,7 +65,7 @@ class DiscoveryAdvertiser(
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(registeredInfo: NsdServiceInfo) {
                 isRegistered = true
-                onStateChanged(DiscoveryState.Advertising(registeredInfo.serviceName, boundPort))
+                onStateChanged(DiscoveryState.Advertising(registeredInfo.serviceName, tlsPort))
             }
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
@@ -120,11 +113,6 @@ class DiscoveryAdvertiser(
     private fun cleanupResources() {
         registrationListener = null
         isRegistered = false
-        try {
-            placeholderSocket?.close()
-        } catch (_: Exception) {
-        }
-        placeholderSocket = null
         try {
             if (multicastLock?.isHeld == true) {
                 multicastLock.release()
