@@ -157,8 +157,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        advertiser.stop()
-        tlsServer.stop()
+        if (!isChangingConfigurations) {
+            advertiser.stop()
+            tlsServer.stop()
+        }
         super.onDestroy()
     }
 

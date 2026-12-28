@@ -1,5 +1,6 @@
 package com.nexlink.transport
 
+import android.util.Log
 import com.nexlink.app.DeviceIdentity
 import com.nexlink.security.KeystoreIdentity
 import com.nexlink.security.PairingCrypto
@@ -130,8 +131,8 @@ class TlsSessionServer(
             activeClientSocket = client
             try {
                 handleClient(client, identity, serverCertFP)
-            } catch (_: Exception) {
-                // Client disconnected or failed handshake; return to listening cleanly.
+            } catch (ex: Exception) {
+                Log.w(TAG, "TLS client session ended: ${ex.javaClass.simpleName}: ${ex.message}")
             } finally {
                 onPairingPrompt(null)
                 pendingDecision = null
@@ -310,5 +311,9 @@ class TlsSessionServer(
             )
         } catch (_: Exception) {
         }
+    }
+
+    companion object {
+        private const val TAG = "NexLinkTLS"
     }
 }
