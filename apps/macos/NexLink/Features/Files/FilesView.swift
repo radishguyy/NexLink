@@ -5,11 +5,17 @@ import NexLinkCore
 
 public struct FilesView: View {
     @Bindable public var manager: ConnectionManager
+    public let onConnectPhone: (() -> Void)?
+
     @State private var selectedPeerId: String = ""
     @State private var isDropTargeted = false
 
-    public init(manager: ConnectionManager) {
+    public init(
+        manager: ConnectionManager,
+        onConnectPhone: (() -> Void)? = nil
+    ) {
         self.manager = manager
+        self.onConnectPhone = onConnectPhone
     }
 
     private var authenticatedPeers: [(id: String, name: String)] {
@@ -61,7 +67,7 @@ public struct FilesView: View {
             Spacer(minLength: 14)
 
             HeroGlyphBadge(
-                symbol: isDropTargeted ? "arrow.down.doc" : "arrow.up.arrow.down.doc",
+                symbol: isDropTargeted ? "arrow.down.doc" : "arrow.up.doc",
                 isConnected: !authenticatedPeers.isEmpty,
                 isPulsing: hasActiveTransfer || isDropTargeted
             )
@@ -94,14 +100,24 @@ public struct FilesView: View {
 
             Spacer(minLength: 16)
 
-            HeroActionButton(
-                title: "Send",
-                isActiveStop: false,
-                isDisabled: authenticatedPeers.isEmpty || selectedPeerId.isEmpty
-            ) {
-                openFilePicker()
+            if authenticatedPeers.isEmpty, let onConnectPhone {
+                HeroActionButton(
+                    title: "Connect",
+                    isActiveStop: false,
+                    isDisabled: false,
+                    action: onConnectPhone
+                )
+                .padding(.bottom, 26)
+            } else {
+                HeroActionButton(
+                    title: "Send",
+                    isActiveStop: false,
+                    isDisabled: authenticatedPeers.isEmpty || selectedPeerId.isEmpty
+                ) {
+                    openFilePicker()
+                }
+                .padding(.bottom, 26)
             }
-            .padding(.bottom, 26)
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

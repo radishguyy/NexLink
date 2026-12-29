@@ -216,7 +216,7 @@ public struct OverviewView: View {
                 }
 
                 if isAuthenticated, let onNavigateFiles {
-                    HeroPillButton("Files", symbol: "arrow.up.arrow.down.doc", action: onNavigateFiles)
+                    HeroPillButton("Files", symbol: "arrow.up.doc", action: onNavigateFiles)
                 }
 
                 HeroPillButton("Details", symbol: "info.circle", isSelected: showDetails) {

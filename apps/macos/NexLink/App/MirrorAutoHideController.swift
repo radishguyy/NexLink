@@ -30,6 +30,7 @@ final class MirrorAutoHideController {
     private var onOpenCamera: (() -> Void)?
     private var onOpenFiles: (() -> Void)?
     private var onStopMirroring: (() -> Void)?
+    private var onWindowAutoHideChanged: ((Bool) -> Void)?
 
     private static let expandedSize = NSSize(width: 476, height: 54)
     private static let collapsedSize = NSSize(width: 116, height: 5)
@@ -38,12 +39,14 @@ final class MirrorAutoHideController {
         onShowMainWindow: @escaping () -> Void,
         onOpenCamera: @escaping () -> Void,
         onOpenFiles: @escaping () -> Void,
-        onStopMirroring: @escaping () -> Void
+        onStopMirroring: @escaping () -> Void,
+        onWindowAutoHideChanged: ((Bool) -> Void)? = nil
     ) {
         self.onShowMainWindow = onShowMainWindow
         self.onOpenCamera = onOpenCamera
         self.onOpenFiles = onOpenFiles
         self.onStopMirroring = onStopMirroring
+        self.onWindowAutoHideChanged = onWindowAutoHideChanged
     }
 
     func registerMainWindow(_ window: NSWindow) {
@@ -121,6 +124,7 @@ final class MirrorAutoHideController {
 
     private func engageAutoHide(withInitialPeek: Bool) {
         isWindowAutoHidden = true
+        onWindowAutoHideChanged?(true)
         ensureHoverPanelMounted()
         installMouseMonitorsIfNeeded()
 
@@ -164,6 +168,7 @@ final class MirrorAutoHideController {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
+        onWindowAutoHideChanged?(false)
     }
 
     private func ensureHoverPanelMounted() {
@@ -491,7 +496,7 @@ private struct MirrorTopHoverBarView: View {
 
                     HeroPillButton("NexLink", symbol: "macwindow", action: onShowWindow)
                     HeroPillButton("Camera", symbol: "video", action: onOpenCamera)
-                    HeroPillButton("Files", symbol: "arrow.up.arrow.down.doc", action: onOpenFiles)
+                    HeroPillButton("Files", symbol: "arrow.up.doc", action: onOpenFiles)
 
                     Button(action: onStopMirror) {
                         Text("Stop")

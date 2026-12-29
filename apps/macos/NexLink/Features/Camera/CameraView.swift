@@ -154,14 +154,20 @@ public struct CameraPopoutView: View {
 public struct CameraView: View {
     @Bindable public var manager: ConnectionManager
     public let onOpenPopout: () -> Void
+    public let onConnectPhone: (() -> Void)?
 
     @State private var selectedPeerId: String = ""
     @State private var showOptions = false
     @State private var localError: String?
 
-    public init(manager: ConnectionManager, onOpenPopout: @escaping () -> Void) {
+    public init(
+        manager: ConnectionManager,
+        onOpenPopout: @escaping () -> Void,
+        onConnectPhone: (() -> Void)? = nil
+    ) {
         self.manager = manager
         self.onOpenPopout = onOpenPopout
+        self.onConnectPhone = onConnectPhone
     }
 
     private var authenticatedPeers: [(id: String, name: String)] {
@@ -280,16 +286,26 @@ public struct CameraView: View {
 
             Spacer(minLength: 16)
 
-            HeroActionButton(
-                title: "Start",
-                isActiveStop: false,
-                isDisabled: selectedPeerId.isEmpty
-            ) {
-                localError = nil
-                Task { await cam.startCamera(forPeerId: selectedPeerId) }
+            if selectedPeerId.isEmpty, let onConnectPhone {
+                HeroActionButton(
+                    title: "Connect",
+                    isActiveStop: false,
+                    isDisabled: false,
+                    action: onConnectPhone
+                )
+                .padding(.bottom, 26)
+            } else {
+                HeroActionButton(
+                    title: "Start",
+                    isActiveStop: false,
+                    isDisabled: selectedPeerId.isEmpty
+                ) {
+                    localError = nil
+                    Task { await cam.startCamera(forPeerId: selectedPeerId) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .padding(.bottom, 26)
             }
-            .keyboardShortcut(.defaultAction)
-            .padding(.bottom, 26)
         }
         .padding(.horizontal, 32)
     }

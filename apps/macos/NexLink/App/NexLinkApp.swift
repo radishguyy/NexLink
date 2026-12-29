@@ -16,7 +16,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
         case .home: "sparkles"
         case .mirror: "rectangle.on.rectangle"
         case .camera: "video"
-        case .files: "arrow.up.arrow.down.doc"
+        case .files: "arrow.up.doc"
         case .settings: "slider.horizontal.3"
         }
     }
@@ -26,6 +26,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
 struct NexLinkApp: App {
     @State private var manager = ConnectionManager()
     @State private var autoHideController = MirrorAutoHideController()
+    @State private var sidebarController = FloatingSidebarController()
     @State private var selection: SidebarDestination = .home
     @State private var showAddDeviceSheet = false
 
@@ -51,6 +52,7 @@ struct NexLinkApp: App {
             MainContentShell(
                 manager: manager,
                 autoHideController: autoHideController,
+                sidebarController: sidebarController,
                 selection: $selection,
                 appearance: appearanceBinding,
                 autoHideWhileMirroring: $autoHideWhileMirroring,
@@ -62,12 +64,13 @@ struct NexLinkApp: App {
                 manager.start()
             }
             .onDisappear {
+                sidebarController.teardown()
                 autoHideController.teardown()
                 manager.stop()
             }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 920, height: 620)
+        .defaultSize(width: 900, height: 600)
 
         Window("NexLink Camera", id: "camera-popout") {
             CameraPopoutView(manager: manager)
@@ -79,41 +82,68 @@ struct NexLinkApp: App {
 private struct MainContentShell: View {
     @Bindable var manager: ConnectionManager
     @Bindable var autoHideController: MirrorAutoHideController
+    @Bindable var sidebarController: FloatingSidebarController
     @Binding var selection: SidebarDestination
     @Binding var appearance: AppAppearance
     @Binding var autoHideWhileMirroring: Bool
     @Binding var showAddDeviceSheet: Bool
     @Environment(\.openWindow) private var openWindow
 
+    private var activeDeviceName: String? {
+        manager.connectedDevices.first?.name
+    }
+
+    private var isStreamingAny: Bool {
+        manager.camera.state.isActive || !manager.mirroring.activeSerials.isEmpty
+    }
+
     private var activeMirroringDeviceName: String? {
         guard let firstSerial = manager.mirroring.activeSerials.first else {
-            return manager.connectedDevices.first?.name
+            return activeDeviceName
         }
         return manager.connectedDevices.first(where: { device in
             device.availableADBSerials.contains(where: { $0.serial == firstSerial })
-        })?.name ?? manager.connectedDevices.first?.name
+        })?.name ?? activeDeviceName
     }
 
     var body: some View {
         ZStack {
-            // Unified borderless backdrop running edge-to-edge under macOS traffic lights
             NotionPalette.canvas.ignoresSafeArea()
 
             MainWindowAccessor { window in
                 autoHideController.registerMainWindow(window)
+                sidebarController.attachIfNeeded(
+                    to: window,
+                    selection: selection,
+                    activeDeviceName: activeDeviceName,
+                    isStreaming: isStreamingAny,
+                    appearance: appearance
+                ) { destination in
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        selection = destination
+                    }
+                }
             }
             .frame(width: 0, height: 0)
 
             HStack(spacing: 0) {
-                FloatingSidebar(
-                    selection: $selection,
-                    activeDeviceName: manager.connectedDevices.first?.name,
-                    isStreaming: manager.camera.state.isActive || !manager.mirroring.activeSerials.isEmpty
-                )
-                // Inset below macOS traffic lights on the top-left, echoing CleanMyMac X
-                .padding(.top, 36)
-                .padding(.leading, 14)
-                .padding(.bottom, 14)
+                if sidebarController.isInFullScreen {
+                    // Fullscreen fallback where overhanging child windows don't protrude off-screen
+                    FloatingSidebarContentView(
+                        selection: selection,
+                        activeDeviceName: activeDeviceName,
+                        isStreaming: isStreamingAny
+                    ) { destination in
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            selection = destination
+                        }
+                    }
+                    .frame(width: 204)
+                } else {
+                    // Reserve the exact interior overlap of the overhanging child-window sidebar
+                    Color.clear
+                        .frame(width: FloatingSidebarController.reservedLeadingWidth)
+                }
 
                 ZStack {
                     Group {
@@ -134,14 +164,26 @@ private struct MainContentShell: View {
                                 manager: manager,
                                 onHideToTopBar: {
                                     autoHideController.hideToTopEdgeNow()
+                                },
+                                onConnectPhone: {
+                                    showAddDeviceSheet = true
                                 }
                             )
                         case .camera:
-                            CameraView(manager: manager) {
-                                openWindow(id: "camera-popout")
-                            }
+                            CameraView(
+                                manager: manager,
+                                onOpenPopout: { openWindow(id: "camera-popout") },
+                                onConnectPhone: {
+                                    withAnimation(.easeInOut(duration: 0.16)) { selection = .home }
+                                }
+                            )
                         case .files:
-                            FilesView(manager: manager)
+                            FilesView(
+                                manager: manager,
+                                onConnectPhone: {
+                                    withAnimation(.easeInOut(duration: 0.16)) { selection = .home }
+                                }
+                            )
                         case .settings:
                             SettingsView(manager: manager, appearance: $appearance) {
                                 showAddDeviceSheet = true
@@ -155,19 +197,31 @@ private struct MainContentShell: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 780, minHeight: 540)
+        .frame(minWidth: 760, minHeight: 520)
         .onAppear {
             configureAutoHideCallbacks()
             syncAutoHideState()
+            syncFloatingSidebar()
+        }
+        .onChange(of: selection) { _, _ in
+            syncFloatingSidebar()
+        }
+        .onChange(of: activeDeviceName) { _, _ in
+            syncFloatingSidebar()
+        }
+        .onChange(of: isStreamingAny) { _, _ in
+            syncFloatingSidebar()
         }
         .onChange(of: manager.mirroring.activeSerials) { _, _ in
             syncAutoHideState()
+            syncFloatingSidebar()
         }
         .onChange(of: autoHideWhileMirroring) { _, _ in
             syncAutoHideState()
         }
         .onChange(of: appearance) { _, _ in
             syncAutoHideState()
+            syncFloatingSidebar()
         }
         .sheet(isPresented: $showAddDeviceSheet) {
             AddDeviceSheet(manager: manager)
@@ -218,6 +272,15 @@ private struct MainContentShell: View {
         }
     }
 
+    private func syncFloatingSidebar() {
+        sidebarController.updateState(
+            selection: selection,
+            activeDeviceName: activeDeviceName,
+            isStreaming: isStreamingAny,
+            appearance: appearance
+        )
+    }
+
     private func configureAutoHideCallbacks() {
         autoHideController.configureCallbacks(
             onShowMainWindow: {},
@@ -233,6 +296,9 @@ private struct MainContentShell: View {
             },
             onStopMirroring: {
                 manager.mirroring.stopAll()
+            },
+            onWindowAutoHideChanged: { hidden in
+                sidebarController.setHiddenForAutoHide(hidden)
             }
         )
     }
@@ -244,133 +310,5 @@ private struct MainContentShell: View {
             autoHideEnabled: autoHideWhileMirroring,
             appearance: appearance
         )
-    }
-}
-
-/// CleanMyMac X-inspired floating frosted translucent sidebar card.
-private struct FloatingSidebar: View {
-    @Binding var selection: SidebarDestination
-    let activeDeviceName: String?
-    let isStreaming: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Hero primary nav row (CleanMyMac "Smart Scan" equivalent)
-            SidebarRowButton(
-                title: SidebarDestination.home.rawValue,
-                symbol: SidebarDestination.home.symbol,
-                isSelected: selection == .home
-            ) {
-                select(.home)
-            }
-            .padding(.top, 6)
-
-            sidebarSectionLabel("Workspace")
-
-            ForEach([SidebarDestination.mirror, .camera, .files]) { item in
-                SidebarRowButton(
-                    title: item.rawValue,
-                    symbol: item.symbol,
-                    isSelected: selection == item
-                ) {
-                    select(item)
-                }
-            }
-
-            sidebarSectionLabel("System")
-
-            SidebarRowButton(
-                title: SidebarDestination.settings.rawValue,
-                symbol: SidebarDestination.settings.symbol,
-                isSelected: selection == .settings
-            ) {
-                select(.settings)
-            }
-
-            Spacer()
-
-            Divider()
-                .overlay(NotionPalette.border)
-                .padding(.horizontal, 6)
-                .padding(.bottom, 4)
-
-            HStack(spacing: 8) {
-                LiveStatusDot(isActive: activeDeviceName != nil, isPulsing: isStreaming)
-                Text(activeDeviceName ?? "No phone")
-                    .font(.caption.weight(activeDeviceName != nil ? .medium : .regular))
-                    .foregroundStyle(activeDeviceName != nil ? NotionPalette.ink : NotionPalette.muted)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 8)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(width: 196)
-        .frame(maxHeight: .infinity)
-        .background(
-            ZStack {
-                VibrancyView(material: .sidebar, blendingMode: .behindWindow)
-                NotionPalette.sidebar.opacity(0.76)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: MonochromeTheme.floatingRadius, style: .continuous))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: MonochromeTheme.floatingRadius, style: .continuous)
-                .strokeBorder(NotionPalette.border, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.06), radius: 14, x: 0, y: 6)
-    }
-
-    private func sidebarSectionLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(NotionPalette.subtle)
-            .padding(.horizontal, 10)
-            .padding(.top, 12)
-            .padding(.bottom, 2)
-    }
-
-    private func select(_ item: SidebarDestination) {
-        withAnimation(.easeInOut(duration: 0.15)) {
-            selection = item
-        }
-    }
-}
-
-private struct SidebarRowButton: View {
-    let title: String
-    let symbol: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? NotionPalette.ink : NotionPalette.muted)
-                    .frame(width: 18)
-                Text(title)
-                    .font(.callout.weight(isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? NotionPalette.ink : NotionPalette.muted)
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSelected ? NotionPalette.activeRow : (isHovering ? NotionPalette.hover : Color.clear))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.12), value: isHovering)
-        .animation(.easeInOut(duration: 0.15), value: isSelected)
-        .onHover { hovering in
-            isHovering = hovering
-        }
     }
 }

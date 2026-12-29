@@ -166,7 +166,7 @@ public struct DeviceCardView: View {
                         Button {
                             onOpenFiles()
                         } label: {
-                            Label("Files", systemImage: "arrow.up.arrow.down.doc")
+                            Label("Files", systemImage: "arrow.up.doc")
                         }
                         .buttonStyle(NotionButtonStyle(.secondary, compact: true))
                     }

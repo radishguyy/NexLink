@@ -4,6 +4,7 @@ import NexLinkCore
 public struct MirroringView: View {
     @Bindable public var manager: ConnectionManager
     public let onHideToTopBar: (() -> Void)?
+    public let onConnectPhone: (() -> Void)?
 
     @AppStorage(NexLinkPreferences.autoHideWhileMirroringKey)
     private var autoHideWhileMirroring: Bool = true
@@ -16,10 +17,12 @@ public struct MirroringView: View {
 
     public init(
         manager: ConnectionManager,
-        onHideToTopBar: (() -> Void)? = nil
+        onHideToTopBar: (() -> Void)? = nil,
+        onConnectPhone: (() -> Void)? = nil
     ) {
         self.manager = manager
         self.onHideToTopBar = onHideToTopBar
+        self.onConnectPhone = onConnectPhone
     }
 
     private var mirrorableTargets: [(label: String, transportLabel: String, serial: String, deviceName: String)] {
@@ -118,19 +121,29 @@ public struct MirroringView: View {
 
             Spacer(minLength: 16)
 
-            HeroActionButton(
-                title: isRunning ? "Stop" : "Mirror",
-                isActiveStop: isRunning,
-                isDisabled: !isRunning && (mirrorableTargets.isEmpty || manager.mirroring.scrcpyPath == nil || selectedSerial.isEmpty)
-            ) {
-                if isRunning {
-                    manager.mirroring.stopMirroring(serial: selectedSerial)
-                } else {
-                    startSelectedMirror()
+            if mirrorableTargets.isEmpty, let onConnectPhone {
+                HeroActionButton(
+                    title: "Connect",
+                    isActiveStop: false,
+                    isDisabled: false,
+                    action: onConnectPhone
+                )
+                .padding(.bottom, 26)
+            } else {
+                HeroActionButton(
+                    title: isRunning ? "Stop" : "Mirror",
+                    isActiveStop: isRunning,
+                    isDisabled: !isRunning && (mirrorableTargets.isEmpty || manager.mirroring.scrcpyPath == nil || selectedSerial.isEmpty)
+                ) {
+                    if isRunning {
+                        manager.mirroring.stopMirroring(serial: selectedSerial)
+                    } else {
+                        startSelectedMirror()
+                    }
                 }
+                .keyboardShortcut(.defaultAction)
+                .padding(.bottom, 26)
             }
-            .keyboardShortcut(.defaultAction)
-            .padding(.bottom, 26)
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
