@@ -21,98 +21,96 @@ public struct FilesView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                header
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Files")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(NotionPalette.ink)
+                        Text("Send and receive files directly over Wi-Fi.")
+                            .font(.callout)
+                            .foregroundStyle(NotionPalette.muted)
+                    }
+                    Spacer()
+                    Button {
+                        try? FileManager.default.createDirectory(
+                            at: manager.fileTransfer.downloadsDirectory,
+                            withIntermediateDirectories: true
+                        )
+                        NSWorkspace.shared.open(manager.fileTransfer.downloadsDirectory)
+                    } label: {
+                        Label("Downloads", systemImage: "folder")
+                    }
+                    .buttonStyle(NotionButtonStyle(.ghost, compact: true))
+                }
 
                 if authenticatedPeers.isEmpty {
                     MonochromeCard {
                         EmptyStateView(
-                            symbol: "lock.slash",
-                            title: "No authenticated TLS session active",
-                            message: "Start NexLink on your Android device and pair or start a TLS session first. Files stream encrypted over TLS 1.3 without ADB."
+                            symbol: "arrow.up.arrow.down.doc",
+                            title: "No active session",
+                            message: "Pair and connect your Android phone from Home to transfer files."
                         )
                     }
                 } else {
-                    sendCard
+                    dropzoneCard
                 }
 
-                transfersSection
+                if !manager.fileTransfer.transfers.isEmpty {
+                    transfersSection
+                }
             }
-            .padding(24)
+            .padding(28)
+            .frame(maxWidth: 760, alignment: .leading)
         }
-        .navigationTitle("Files")
+        .background(NotionPalette.canvas)
         .onAppear { syncSelection() }
         .onChange(of: authenticatedPeers.map(\.id)) { _, _ in syncSelection() }
     }
 
-    private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Encrypted File Transfer")
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                Text("Streams directly over TLS 1.3 with SHA-256 verification. Incoming files save to ~/Downloads/NexLink.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Open Folder") {
-                try? FileManager.default.createDirectory(
-                    at: manager.fileTransfer.downloadsDirectory,
-                    withIntermediateDirectories: true
-                )
-                NSWorkspace.shared.open(manager.fileTransfer.downloadsDirectory)
-            }
-            .controlSize(.small)
-        }
-    }
-
-    private var sendCard: some View {
-        MonochromeCard {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Picker("Target Device", selection: $selectedPeerId) {
-                        ForEach(authenticatedPeers, id: \.id) { peer in
-                            Text(peer.name).tag(peer.id)
-                        }
+    private var dropzoneCard: some View {
+        VStack(spacing: 14) {
+            if authenticatedPeers.count > 1 {
+                Picker("To", selection: $selectedPeerId) {
+                    ForEach(authenticatedPeers, id: \.id) { peer in
+                        Text(peer.name).tag(peer.id)
                     }
-                    Spacer()
-                    Button {
-                        openFilePicker()
-                    } label: {
-                        Label("Choose Files…", systemImage: "plus")
-                    }
-                    .controlSize(.small)
-                    .disabled(selectedPeerId.isEmpty)
                 }
+            }
 
-                VStack(spacing: 6) {
-                    Image(systemName: "arrow.up.doc")
-                        .font(.title2)
-                        .foregroundStyle(isDropTargeted ? .primary : .secondary)
-                    Text("Drop files here to send over TLS 1.3")
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                    Text("64 KiB encrypted chunks · automatic SHA-256 check")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+            VStack(spacing: 12) {
+                Image(systemName: "arrow.up.doc")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(isDropTargeted ? NotionPalette.ink : NotionPalette.muted)
+                    .scaleEffect(isDropTargeted ? 1.08 : 1.0)
+
+                Text(isDropTargeted ? "Release to send" : "Drop files here to send")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(NotionPalette.ink)
+
+                Button("Choose Files") {
+                    openFilePicker()
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 24)
-                .background(
-                    RoundedRectangle(cornerRadius: MonochromeTheme.controlRadius)
-                        .fill(Color.primary.opacity(isDropTargeted ? 0.08 : 0.02))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: MonochromeTheme.controlRadius)
-                        .strokeBorder(
-                            Color.primary.opacity(isDropTargeted ? 0.45 : MonochromeTheme.borderOpacity),
-                            style: StrokeStyle(lineWidth: 1, dash: [5, 4])
-                        )
-                )
-                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                    handleDroppedProviders(providers)
-                }
+                .buttonStyle(NotionButtonStyle(.primary, compact: true))
+                .disabled(selectedPeerId.isEmpty)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
+            .background(
+                RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
+                    .fill(isDropTargeted ? NotionPalette.hover : NotionPalette.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
+                    .strokeBorder(
+                        isDropTargeted ? NotionPalette.ink : NotionPalette.border,
+                        style: StrokeStyle(lineWidth: 1, dash: [6, 5])
+                    )
+            )
+            .scaleEffect(isDropTargeted ? 1.006 : 1.0)
+            .animation(.easeOut(duration: 0.15), value: isDropTargeted)
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleDroppedProviders(providers)
             }
         }
     }
@@ -120,87 +118,76 @@ public struct FilesView: View {
     private var transfersSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Transfers")
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                Text("\(manager.fileTransfer.transfers.count)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Recent")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NotionPalette.muted)
                 Spacer()
                 if manager.fileTransfer.transfers.contains(where: { !$0.state.isActive }) {
-                    Button("Clear Finished") {
-                        manager.fileTransfer.clearCompleted()
+                    Button("Clear") {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            manager.fileTransfer.clearCompleted()
+                        }
                     }
-                    .controlSize(.small)
+                    .buttonStyle(NotionButtonStyle(.ghost, compact: true))
                 }
             }
 
-            if manager.fileTransfer.transfers.isEmpty {
-                MonochromeCard {
-                    Text("No transfers yet. Send a file from Mac or tap Send File on your Android phone.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                ForEach(manager.fileTransfer.transfers) { item in
-                    transferRow(item)
-                }
+            ForEach(manager.fileTransfer.transfers) { item in
+                transferRow(item)
             }
         }
     }
 
     private func transferRow(_ item: FileTransferItem) -> some View {
-        MonochromeCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Image(systemName: item.direction.sfSymbol)
-                        .foregroundStyle(.primary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.fileName)
-                            .font(.body)
-                            .fontWeight(.medium)
-                            .lineLimit(1)
-                        Text("\(item.direction.displayName) · \(item.peerDeviceName) · \(formattedBytes(item.sizeBytes))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(item.state.displayName)
-                        .font(.caption)
-                        .foregroundStyle(item.state == .completed ? .primary : .secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: item.direction.sfSymbol)
+                    .foregroundStyle(NotionPalette.ink)
 
-                    if item.state.isActive {
-                        Button("Cancel") {
-                            manager.fileTransfer.cancel(transferId: item.id)
-                        }
-                        .controlSize(.small)
-                    } else if item.direction == .incoming, item.state == .completed, let url = item.localURL {
-                        Button("Reveal") {
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        }
-                        .controlSize(.small)
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.fileName)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(NotionPalette.ink)
+                        .lineLimit(1)
+                    Text("\(item.direction.displayName) · \(formattedBytes(item.sizeBytes))")
+                        .font(.caption)
+                        .foregroundStyle(NotionPalette.muted)
                 }
+
+                Spacer()
+
+                Text(item.state.displayName)
+                    .font(.caption)
+                    .foregroundStyle(item.state == .completed ? NotionPalette.ink : NotionPalette.muted)
 
                 if item.state.isActive {
-                    ProgressView(value: item.progress)
-                        .progressViewStyle(.linear)
-                    HStack {
-                        Text("\(formattedBytes(item.bytesTransferred)) / \(formattedBytes(item.sizeBytes))")
-                        Spacer()
-                        if item.bytesPerSecond > 0 {
-                            Text("\(formattedBytes(Int64(item.bytesPerSecond)))/s")
-                        }
+                    Button("Cancel") {
+                        manager.fileTransfer.cancel(transferId: item.id)
                     }
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                } else if let sha = item.sha256Hex, item.state == .completed {
-                    Text("SHA-256: \(sha.prefix(24))…")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                    .buttonStyle(NotionButtonStyle(.secondary, compact: true))
+                } else if item.direction == .incoming, item.state == .completed, let url = item.localURL {
+                    Button("Reveal") {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                    .buttonStyle(NotionButtonStyle(.secondary, compact: true))
                 }
             }
+
+            if item.state.isActive {
+                ProgressView(value: item.progress)
+                    .progressViewStyle(.linear)
+                    .tint(NotionPalette.ink)
+            }
         }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
+                .fill(NotionPalette.canvas)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
+                .strokeBorder(NotionPalette.border, lineWidth: 1)
+        )
     }
 
     private func syncSelection() {
