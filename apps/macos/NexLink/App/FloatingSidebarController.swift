@@ -128,27 +128,34 @@ final class FloatingSidebarController {
         panel.collectionBehavior = [.fullScreenAuxiliary]
         applyAppearance(to: panel, appearance: currentAppearance)
 
-        let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
+        let wrapper = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        wrapper.autoresizingMask = [.width, .height]
+        wrapper.wantsLayer = true
+        wrapper.layer?.cornerRadius = Self.cornerRadius
+        wrapper.layer?.cornerCurve = .continuous
+        wrapper.layer?.masksToBounds = true
+        wrapper.layer?.borderWidth = 0
+
+        let visualEffect = NSVisualEffectView(frame: wrapper.bounds.insetBy(dx: -2, dy: -2))
         visualEffect.autoresizingMask = [.width, .height]
-        visualEffect.material = .menu
+        visualEffect.material = .underWindowBackground
         visualEffect.blendingMode = .behindWindow
         visualEffect.state = .active
         visualEffect.wantsLayer = true
-        visualEffect.layer?.cornerRadius = Self.cornerRadius
-        visualEffect.layer?.cornerCurve = .continuous
-        visualEffect.layer?.masksToBounds = true
+        visualEffect.layer?.borderWidth = 0
+        wrapper.addSubview(visualEffect)
 
         let hosting = FirstMouseHostingView(rootView: makeSidebarRootView())
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        visualEffect.addSubview(hosting)
+        wrapper.addSubview(hosting)
         NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: visualEffect.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor)
+            hosting.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            hosting.topAnchor.constraint(equalTo: wrapper.topAnchor),
+            hosting.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor)
         ])
 
-        panel.contentView = visualEffect
+        panel.contentView = wrapper
         panel.invalidateShadow()
 
         self.hostingView = hosting
@@ -383,7 +390,7 @@ struct FloatingSidebarContentView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(NotionPalette.sidebar.opacity(0.36))
+        .background(NotionPalette.sidebar.opacity(0.72))
     }
 
     private func sectionLabel(_ text: String) -> some View {
