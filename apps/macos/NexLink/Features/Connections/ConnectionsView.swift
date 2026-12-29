@@ -49,7 +49,7 @@ public struct ConnectionsView: View {
 
                 MonochromeCard {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Paired NexLink Peers (TLS 1.3 Keychain Pins)")
+                        Text("Paired NexLink Peers (TLS 1.3 Pins)")
                             .font(.subheadline)
                             .fontWeight(.semibold)
                         Text("Authenticated NexLink sessions verify each peer's pinned SHA-256 certificate fingerprint over TLS 1.3.")

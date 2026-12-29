@@ -329,7 +329,7 @@ public final class ConnectionManager {
             try await identityManager.unpair(deviceId: deviceId)
             pinnedPeers = await identityManager.loadPinnedPeers()
             reconcileDevices()
-            lastSuccessMessage = "Unpaired device \(deviceId.prefix(8))… from Keychain."
+            lastSuccessMessage = "Unpaired device \(deviceId.prefix(8))…."
         } catch {
             lastError = error.localizedDescription
         }

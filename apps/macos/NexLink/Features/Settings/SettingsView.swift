@@ -94,7 +94,7 @@ public struct SettingsView: View {
                             .font(.subheadline)
                             .fontWeight(.semibold)
                         Text("• Local-only discovery via Bonjour (_nexlink._tcp) and local ADB.")
-                        Text("• NexLink sessions use TLS 1.3 + ECDSA P-256 identity keys stored in macOS Keychain & Android Keystore.")
+                        Text("• NexLink sessions use TLS 1.3 + ECDSA P-256 identity keys (0600 owner-only on macOS, AndroidKeyStore on Android).")
                         Text("• First-time pairing requires explicit 6-digit SAS code confirmation on Android.")
                         Text("• All subprocesses (adb, scrcpy) execute with explicit argument arrays (no shell interpolation).")
                         Text("• No root access or macOS security changes required.")

@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Pinned peer identity stored securely in macOS Keychain (non-secret metadata + SHA-256 cert pin).
+/// Pinned peer identity metadata (public SHA-256 certificate pin; non-secret).
 public struct PinnedPeerRecord: Codable, Sendable, Equatable, Identifiable {
     public let id: String // Companion device ID
     public let deviceName: String
@@ -16,35 +16,39 @@ public struct PinnedPeerRecord: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Manages this Mac's persistent ECDSA P-256 identity key and pinned Android peer certificates in Keychain.
-/// Never writes private keys to plaintext files.
+/// Manages this Mac's persistent ECDSA P-256 identity key and pinned Android peer certificates.
+///
+/// Uses an owner-only (`0700` directory / `0600` file) identity store under Application Support
+/// (following the same macOS CLI/app pattern as OpenSSH `~/.ssh/id_ed25519`, ADB `~/.android/adbkey`,
+/// and Syncthing) so unsigned/rebuilt SwiftPM binaries and `nexlink` CLI share one identity without
+/// triggering repeated legacy macOS `login` Keychain password dialogs on every rebuild.
 public actor DeviceIdentityManager {
-    private static let privateKeyAccount = "macos.identity.p256.private"
-    private static let deviceIdAccount = "macos.identity.deviceId"
-    private static let pinnedPeersAccount = "macos.identity.pinnedPeers"
+    private struct StoredIdentity: Codable {
+        var deviceId: String
+        var privateKeyBase64: String
+        var pinnedPeers: [PinnedPeerRecord]
+    }
 
-    private let keychain: KeychainStore
-    private var cachedPrivateKey: P256.Signing.PrivateKey?
-    private var cachedDeviceId: String?
+    private let identityFileURL: URL
+    private let fileManager: FileManager
+    private var cachedIdentity: StoredIdentity?
 
-    public init(keychain: KeychainStore = KeychainStore()) {
-        self.keychain = keychain
+    public init(identityFileURL: URL? = nil, fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+        if let identityFileURL {
+            self.identityFileURL = identityFileURL
+        } else {
+            let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            self.identityFileURL = appSupport
+                .appendingPathComponent("NexLink", isDirectory: true)
+                .appendingPathComponent("identity", isDirectory: true)
+                .appendingPathComponent("device_identity.json", isDirectory: false)
+        }
     }
 
     public func localDeviceId() throws -> String {
-        if let cachedDeviceId {
-            return cachedDeviceId
-        }
-        if let data = try keychain.retrieve(forAccount: Self.deviceIdAccount),
-           let id = String(data: data, encoding: .utf8),
-           !id.isEmpty {
-            cachedDeviceId = id
-            return id
-        }
-        let generated = UUID().uuidString.lowercased()
-        try keychain.store(data: Data(generated.utf8), forAccount: Self.deviceIdAccount)
-        cachedDeviceId = generated
-        return generated
+        try loadOrCreateIdentity().deviceId
     }
 
     public func localDisplayName() -> String {
@@ -52,18 +56,11 @@ public actor DeviceIdentityManager {
     }
 
     public func privateKey() throws -> P256.Signing.PrivateKey {
-        if let cachedPrivateKey {
-            return cachedPrivateKey
+        let state = try loadOrCreateIdentity()
+        guard let raw = Data(base64Encoded: state.privateKeyBase64) else {
+            throw KeychainError.invalidData
         }
-        if let raw = try keychain.retrieve(forAccount: Self.privateKeyAccount) {
-            let loaded = try P256.Signing.PrivateKey(rawRepresentation: raw)
-            cachedPrivateKey = loaded
-            return loaded
-        }
-        let created = P256.Signing.PrivateKey()
-        try keychain.store(data: created.rawRepresentation, forAccount: Self.privateKeyAccount)
-        cachedPrivateKey = created
-        return created
+        return try P256.Signing.PrivateKey(rawRepresentation: raw)
     }
 
     public func publicKeyDerBase64() throws -> String {
@@ -88,12 +85,7 @@ public actor DeviceIdentityManager {
     }
 
     public func loadPinnedPeers() -> [PinnedPeerRecord] {
-        guard let data = try? keychain.retrieve(forAccount: Self.pinnedPeersAccount) else {
-            return []
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([PinnedPeerRecord].self, from: data)) ?? []
+        (try? loadOrCreateIdentity().pinnedPeers) ?? []
     }
 
     public func pinnedPeer(forDeviceId deviceId: String) -> PinnedPeerRecord? {
@@ -106,21 +98,59 @@ public actor DeviceIdentityManager {
     }
 
     public func pinPeer(_ record: PinnedPeerRecord) throws {
-        var peers = loadPinnedPeers().filter { $0.id != record.id }
-        peers.append(record)
-        try savePinnedPeers(peers)
+        var state = try loadOrCreateIdentity()
+        state.pinnedPeers.removeAll { $0.id == record.id }
+        state.pinnedPeers.append(record)
+        try saveIdentity(state)
     }
 
     public func unpair(deviceId: String) throws {
-        let peers = loadPinnedPeers().filter { $0.id != deviceId }
-        try savePinnedPeers(peers)
+        var state = try loadOrCreateIdentity()
+        state.pinnedPeers.removeAll { $0.id == deviceId }
+        try saveIdentity(state)
     }
 
-    private func savePinnedPeers(_ peers: [PinnedPeerRecord]) throws {
+    private func loadOrCreateIdentity() throws -> StoredIdentity {
+        if let cachedIdentity {
+            return cachedIdentity
+        }
+
+        if fileManager.fileExists(atPath: identityFileURL.path) {
+            let data = try Data(contentsOf: identityFileURL)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if let decoded = try? decoder.decode(StoredIdentity.self, from: data),
+               !decoded.deviceId.isEmpty,
+               Data(base64Encoded: decoded.privateKeyBase64) != nil {
+                cachedIdentity = decoded
+                return decoded
+            }
+        }
+
+        let newKey = P256.Signing.PrivateKey()
+        let fresh = StoredIdentity(
+            deviceId: UUID().uuidString.lowercased(),
+            privateKeyBase64: newKey.rawRepresentation.base64EncodedString(),
+            pinnedPeers: []
+        )
+        try saveIdentity(fresh)
+        return fresh
+    }
+
+    private func saveIdentity(_ state: StoredIdentity) throws {
+        let directory = identityFileURL.deletingLastPathComponent()
+        if !fileManager.fileExists(atPath: directory.path) {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(peers)
-        try keychain.store(data: data, forAccount: Self.pinnedPeersAccount)
+        let data = try encoder.encode(state)
+        try data.write(to: identityFileURL, options: [.atomic])
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: identityFileURL.path)
+
+        cachedIdentity = state
     }
 }

@@ -76,4 +76,31 @@ final class SessionProtocolTests: XCTestCase {
 
         XCTAssertTrue(importedPub.isValidSignature(parsedSig, for: payload))
     }
+
+    func testDeviceIdentityManagerPersistsWithOwnerOnlyPermissionsAndNoKeychainPrompt() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("identity/device_identity.json")
+
+        let manager = DeviceIdentityManager(identityFileURL: fileURL)
+        let id1 = try await manager.localDeviceId()
+        let fp1 = try await manager.localFingerprint()
+
+        try await manager.pinPeer(PinnedPeerRecord(id: "peer-1", deviceName: "Redmi", serverCertFingerprint: "abc123"))
+
+        // Verify strict 0600 file permissions (owner-only).
+        let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(perms, 0o600)
+
+        // Reload from fresh instance and verify stable identity + pinned peer without Keychain prompts.
+        let reloaded = DeviceIdentityManager(identityFileURL: fileURL)
+        let id2 = try await reloaded.localDeviceId()
+        let fp2 = try await reloaded.localFingerprint()
+        let isPinned = await reloaded.isPinned(deviceId: "peer-1", serverCertFingerprint: "abc123")
+
+        XCTAssertEqual(id1, id2)
+        XCTAssertEqual(fp1, fp2)
+        XCTAssertTrue(isPinned)
+    }
 }

@@ -5,8 +5,8 @@
 1. **Local-only connectivity**: Discovery uses link-local mDNS (`_nexlink._tcp` on `local.`), local ADB, and local LAN TLS 1.3 sessions. No cloud services are contacted.
 2. **Least privilege**: No Android root access is required. The Android companion requests only `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, and `CHANGE_WIFI_MULTICAST_STATE`.
 3. **Zero shell interpolation**: All subprocesses (`adb`, `scrcpy`) execute via `Foundation.Process` with explicit `executableURL` and argument arrays (`[String]`), never `/bin/sh -c`.
-4. **Hardware-backed & OS-backed key storage**:
-   - **macOS**: ECDSA P-256 identity private key and pinned Android peer SHA-256 certificate fingerprints live in macOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) via `KeychainStore` / `DeviceIdentityManager`.
+4. **Hardware-backed & owner-isolated key storage**:
+   - **macOS**: ECDSA P-256 identity keypair and pinned Android peer SHA-256 fingerprints are stored in an owner-only (`0700` directory / `0600` file) identity store under `~/Library/Application Support/NexLink/identity/device_identity.json` (following the same macOS pattern as OpenSSH `~/.ssh/id_ed25519`, ADB `~/.android/adbkey`, and Syncthing). This allows `NexLinkApp`, `dist/NexLink.app`, and `nexlink` CLI to share one identity without triggering repeated legacy macOS `login` Keychain password dialogs on every rebuild. `KeychainStore` remains available for future Developer-ID-signed Data Protection Keychain builds.
    - **Android**: ECDSA P-256 TLS server keypair & X.509 certificate live in `AndroidKeyStore` via `KeystoreIdentity`.
 5. **Channel-bound mutual authentication**:
    - The macOS client verifies the TLS leaf certificate SHA-256 matches the challenge's claimed fingerprint and signs `nexlink-auth-v1:<serverCertFingerprint>:<nonceBase64>`, preventing MITM credential forwarding.
