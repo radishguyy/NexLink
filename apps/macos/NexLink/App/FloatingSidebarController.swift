@@ -384,10 +384,6 @@ struct FloatingSidebarContentView: View {
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(NotionPalette.sidebar.opacity(0.36))
-        .overlay(
-            RoundedRectangle(cornerRadius: FloatingSidebarController.cornerRadius, style: .continuous)
-                .strokeBorder(NotionPalette.strongBorder.opacity(0.7), lineWidth: 1)
-        )
     }
 
     private func sectionLabel(_ text: String) -> some View {
