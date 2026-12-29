@@ -46,11 +46,11 @@ public struct CameraPreviewCanvas: NSViewRepresentable {
         func attach(to layer: AVSampleBufferDisplayLayer) {
             detach()
             displayLayer = layer
-            nonisolated(unsafe) weak let weakLayer = layer
+            let layerRef = WeakLayerRef(layer)
             sinkId = broadcaster.addSink { sampleBuffer in
                 nonisolated(unsafe) let buffer = sampleBuffer
                 DispatchQueue.main.async {
-                    guard let layer = weakLayer else { return }
+                    guard let layer = layerRef.layer else { return }
                     if layer.status == .failed {
                         layer.flush()
                     }
@@ -68,6 +68,13 @@ public struct CameraPreviewCanvas: NSViewRepresentable {
             displayLayer?.sampleBufferRenderer.flush()
             displayLayer = nil
         }
+    }
+}
+
+private final class WeakLayerRef: @unchecked Sendable {
+    weak var layer: AVSampleBufferDisplayLayer?
+    init(_ layer: AVSampleBufferDisplayLayer) {
+        self.layer = layer
     }
 }
 

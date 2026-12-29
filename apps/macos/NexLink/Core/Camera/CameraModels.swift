@@ -174,18 +174,22 @@ public struct CameraFrameCodec: Sendable {
         var frames: [CameraBinaryFrame] = []
 
         while buffer.count >= Self.headerBytes {
-            let (length, flags, ptsUs) = buffer.withUnsafeBytes { raw -> (Int, UInt8, Int64) in
-                let len = (UInt32(raw[0]) << 24)
-                    | (UInt32(raw[1]) << 16)
-                    | (UInt32(raw[2]) << 8)
-                    | UInt32(raw[3])
+            let header: (Int, UInt8, Int64) = buffer.withUnsafeBytes { raw in
+                let b0 = UInt32(raw[0]) << 24
+                let b1 = UInt32(raw[1]) << 16
+                let b2 = UInt32(raw[2]) << 8
+                let b3 = UInt32(raw[3])
+                let len = Int(b0 | b1 | b2 | b3)
                 let f = raw[4]
                 var pts: UInt64 = 0
                 for idx in 0..<8 {
                     pts = (pts << 8) | UInt64(raw[5 + idx])
                 }
-                return (Int(len), f, Int64(bitPattern: pts))
+                return (len, f, Int64(bitPattern: pts))
             }
+            let length = header.0
+            let flags = header.1
+            let ptsUs = header.2
 
             guard length > 0 else {
                 buffer.removeAll(keepingCapacity: false)

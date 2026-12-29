@@ -298,12 +298,15 @@ public final class CameraSessionManager {
 
         // Start binary H.264 receive loop.
         let codecBox = MediaCodecBox()
-        startMediaReceiveLoop(on: conn, codecBox: codecBox)
+        startMediaReceiveLoop(on: conn, codecBox: codecBox, decoder: decoder, stats: stats)
     }
 
-    private func startMediaReceiveLoop(on conn: NWConnection, codecBox: MediaCodecBox) {
-        let decoder = self.decoder
-        let stats = self.stats
+    private nonisolated func startMediaReceiveLoop(
+        on conn: NWConnection,
+        codecBox: MediaCodecBox,
+        decoder: H264VideoDecoder,
+        stats: StreamStatsCounter
+    ) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 131_072) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let error {
@@ -342,7 +345,7 @@ public final class CameraSessionManager {
                 return
             }
 
-            self.startMediaReceiveLoop(on: conn, codecBox: codecBox)
+            self.startMediaReceiveLoop(on: conn, codecBox: codecBox, decoder: decoder, stats: stats)
         }
     }
 
