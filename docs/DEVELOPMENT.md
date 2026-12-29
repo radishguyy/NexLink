@@ -43,8 +43,15 @@ nexlink wifi pair <ip> <pairing-port> [--code <6-digits>] [--adb <path>]
 nexlink wifi connect <ip> <connection-port> [--adb <path>]
 nexlink wifi disconnect <serial> [--adb <path>]
 nexlink session connect <ip> <tls-port> [--pair]
+nexlink file send <ip> <tls-port> <file-path>
 nexlink mirror <serial> [--max-size <0|1080|1280|1600>] [--max-fps <30|60>] [--bit-rate <4M|8M|12M|16M>] [--stay-awake] [--turn-screen-off] [--read-only] [--always-on-top] [--adb <path>] [--scrcpy <path>]
 nexlink diagnostics [--json] [--adb <path>] [--scrcpy <path>]
+```
+
+### Packaging `NexLink.app` (macOS)
+```bash
+bash infrastructure/packaging/build-macos-app.sh
+open dist/NexLink.app
 ```
 
 Exit codes: `0` success, `1` runtime/connectivity failure, `2` invalid CLI usage/validation error.

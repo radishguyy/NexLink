@@ -21,6 +21,7 @@ public final class ConnectionManager {
     public private(set) var lastSuccessMessage: String?
 
     public let mirroring: ScrcpySessionManager
+    public let fileTransfer: FileTransferManager
 
     public var customADBPath: String {
         didSet {
@@ -32,7 +33,18 @@ public final class ConnectionManager {
         }
     }
 
+    public var autoReconnectPinnedPeers: Bool {
+        didSet {
+            UserDefaults.standard.set(autoReconnectPinnedPeers, forKey: Self.autoReconnectKey)
+            if autoReconnectPinnedPeers {
+                manuallyEndedCompanionIDs.removeAll()
+                attemptAutoReconnectIfEligible()
+            }
+        }
+    }
+
     private static let customADBPathKey = "nexlink.customADBPath"
+    private static let autoReconnectKey = "nexlink.autoReconnectPinnedPeers"
 
     private let adbClient: ADBClient
     private let bonjourBrowser: BonjourBrowser
@@ -44,6 +56,9 @@ public final class ConnectionManager {
     private var activeSessions: [String: TLSSessionTransport] = [:]
     private var activeSessionLatencies: [String: Int?] = [:]
     private var keepaliveTasks: [String: Task<Void, Never>] = [:]
+    private var connectingCompanionIDs: Set<String> = []
+    private var manuallyEndedCompanionIDs: Set<String> = []
+    private var lastAutoReconnectAttempt: [String: Date] = [:]
     private var pollingTask: Task<Void, Never>?
 
     public init(
@@ -51,14 +66,21 @@ public final class ConnectionManager {
         bonjourBrowser: BonjourBrowser = BonjourBrowser(),
         trustedStore: TrustedDeviceStore = TrustedDeviceStore(),
         identityManager: DeviceIdentityManager = DeviceIdentityManager(),
-        mirroring: ScrcpySessionManager = ScrcpySessionManager()
+        mirroring: ScrcpySessionManager = ScrcpySessionManager(),
+        fileTransfer: FileTransferManager = FileTransferManager()
     ) {
         self.adbClient = adbClient
         self.bonjourBrowser = bonjourBrowser
         self.trustedStore = trustedStore
         self.identityManager = identityManager
         self.mirroring = mirroring
+        self.fileTransfer = fileTransfer
         self.customADBPath = UserDefaults.standard.string(forKey: Self.customADBPathKey) ?? ""
+        if UserDefaults.standard.object(forKey: Self.autoReconnectKey) == nil {
+            self.autoReconnectPinnedPeers = true
+        } else {
+            self.autoReconnectPinnedPeers = UserDefaults.standard.bool(forKey: Self.autoReconnectKey)
+        }
 
         configureBonjourCallbacks()
     }
@@ -71,6 +93,10 @@ public final class ConnectionManager {
         devices.filter { $0.connectionState != .connected }
     }
 
+    public var authenticatedDevices: [Device] {
+        devices.filter { $0.activeLayers.contains(.authenticatedSession) && $0.companionDeviceId != nil }
+    }
+
     public func start() {
         Task {
             if !customADBPath.isEmpty {
@@ -80,6 +106,7 @@ public final class ConnectionManager {
             pinnedPeers = await identityManager.loadPinnedPeers()
             await mirroring.refreshAvailability()
             await refreshAll()
+            attemptAutoReconnectIfEligible()
         }
 
         bonjourBrowser.start()
@@ -103,11 +130,14 @@ public final class ConnectionManager {
             task.cancel()
         }
         keepaliveTasks.removeAll()
-        let sessionsToClose = Array(activeSessions.values)
+        let sessionsToClose = Array(activeSessions)
         activeSessions.removeAll()
         activeSessionLatencies.removeAll()
+        for (peerId, _) in sessionsToClose {
+            fileTransfer.unregisterSession(peerDeviceId: peerId)
+        }
         Task {
-            for session in sessionsToClose {
+            for (_, session) in sessionsToClose {
                 await session.disconnect()
             }
         }
@@ -157,22 +187,35 @@ public final class ConnectionManager {
         }
     }
 
-    // MARK: - Authenticated NexLink TLS Session & Pairing (Milestone 2A)
+    // MARK: - Authenticated NexLink TLS Session & Pairing (Milestone 2A / 3A)
 
-    public func connectOrPairNexLinkSession(for device: Device) async {
-        clearAlerts()
+    public func connectOrPairNexLinkSession(for device: Device, allowPairing: Bool = true, silent: Bool = false) async {
+        if !silent {
+            clearAlerts()
+        }
         guard let companionHost = device.companionHost,
               let companionPort = device.companionPort,
               let companionId = device.companionDeviceId else {
-            lastError = "No active _nexlink._tcp companion endpoint found for '\(device.name)'. Ensure NexLink is advertising on Android."
+            if !silent {
+                lastError = "No active _nexlink._tcp companion endpoint found for '\(device.name)'. Ensure NexLink is running on Android."
+            }
             return
         }
 
-        await disconnectNexLinkSession(companionId: companionId)
+        guard !connectingCompanionIDs.contains(companionId) else { return }
+        connectingCompanionIDs.insert(companionId)
+        manuallyEndedCompanionIDs.remove(companionId)
+        defer { connectingCompanionIDs.remove(companionId) }
 
-        isPerformingAction = true
+        await disconnectNexLinkSession(companionId: companionId, userInitiated: false)
+
+        if !silent {
+            isPerformingAction = true
+        }
         defer {
-            isPerformingAction = false
+            if !silent {
+                isPerformingAction = false
+            }
             activePairingPrompt = nil
         }
 
@@ -182,7 +225,7 @@ public final class ConnectionManager {
             let transport = TLSSessionTransport(endpoint: endpoint, identityManager: identityManager)
             try await transport.connect()
 
-            let info = try await transport.performHandshake(allowPairing: true) { [weak self] prompt in
+            let info = try await transport.performHandshake(allowPairing: allowPairing) { [weak self] prompt in
                 Task { @MainActor [weak self] in
                     self?.activePairingPrompt = prompt
                 }
@@ -190,12 +233,17 @@ public final class ConnectionManager {
 
             activeSessions[info.peerDeviceId] = transport
             pinnedPeers = await identityManager.loadPinnedPeers()
+            fileTransfer.registerSession(
+                peerDeviceId: info.peerDeviceId,
+                peerDeviceName: device.name,
+                transport: transport
+            )
 
             let peerId = info.peerDeviceId
             transport.onDisconnected = { [weak self] disconnectError in
                 Task { @MainActor [weak self] in
                     guard let self, self.activeSessions[peerId] === transport else { return }
-                    await self.disconnectNexLinkSession(companionId: peerId)
+                    await self.disconnectNexLinkSession(companionId: peerId, userInitiated: false)
                     if let message = disconnectError?.localizedDescription {
                         if message.localizedCaseInsensitiveContains("unpaired") {
                             try? await self.identityManager.unpair(deviceId: peerId)
@@ -212,20 +260,28 @@ public final class ConnectionManager {
             startKeepalive(for: info.peerDeviceId, transport: transport)
             reconcileDevices()
 
-            if info.newlyPaired {
-                lastSuccessMessage = "Paired and authenticated TLS session with \(info.peerDeviceName)."
-            } else {
-                let rttText = rtt.map { " (\($0) ms)" } ?? ""
-                lastSuccessMessage = "Authenticated TLS session with \(info.peerDeviceName)\(rttText)."
+            if !silent {
+                if info.newlyPaired {
+                    lastSuccessMessage = "Paired and authenticated TLS session with \(info.peerDeviceName)."
+                } else {
+                    let rttText = rtt.map { " (\($0) ms)" } ?? ""
+                    lastSuccessMessage = "Authenticated TLS session with \(info.peerDeviceName)\(rttText)."
+                }
             }
         } catch {
-            lastError = error.localizedDescription
+            if !silent {
+                lastError = error.localizedDescription
+            }
         }
     }
 
-    public func disconnectNexLinkSession(companionId: String) async {
+    public func disconnectNexLinkSession(companionId: String, userInitiated: Bool = true) async {
+        if userInitiated {
+            manuallyEndedCompanionIDs.insert(companionId)
+        }
         keepaliveTasks[companionId]?.cancel()
         keepaliveTasks.removeValue(forKey: companionId)
+        fileTransfer.unregisterSession(peerDeviceId: companionId)
         if let session = activeSessions.removeValue(forKey: companionId) {
             await session.disconnect()
         }
@@ -234,7 +290,6 @@ public final class ConnectionManager {
     }
 
     public func unpairNexLinkPeer(deviceId: String) async {
-        // Notify Android first if an authenticated session is currently active so both sides unpair in sync.
         if let active = activeSessions[deviceId] {
             try? await active.sendMessage(
                 SessionMessage(
@@ -245,7 +300,7 @@ public final class ConnectionManager {
             )
             try? await Task.sleep(for: .milliseconds(80))
         }
-        await disconnectNexLinkSession(companionId: deviceId)
+        await disconnectNexLinkSession(companionId: deviceId, userInitiated: true)
         do {
             try await identityManager.unpair(deviceId: deviceId)
             pinnedPeers = await identityManager.loadPinnedPeers()
@@ -253,6 +308,38 @@ public final class ConnectionManager {
             lastSuccessMessage = "Unpaired device \(deviceId.prefix(8))… from Keychain."
         } catch {
             lastError = error.localizedDescription
+        }
+    }
+
+    public func dismissPairingPrompt() {
+        activePairingPrompt = nil
+    }
+
+    private func attemptAutoReconnectIfEligible() {
+        guard autoReconnectPinnedPeers else { return }
+        let pinnedSet = Set(pinnedPeers.map(\.id))
+        let now = Date()
+
+        for device in devices {
+            guard let companionId = device.companionDeviceId,
+                  device.companionHost != nil,
+                  device.companionPort != nil,
+                  pinnedSet.contains(companionId),
+                  activeSessions[companionId] == nil,
+                  !connectingCompanionIDs.contains(companionId),
+                  !manuallyEndedCompanionIDs.contains(companionId) else {
+                continue
+            }
+
+            if let lastTry = lastAutoReconnectAttempt[companionId],
+               now.timeIntervalSince(lastTry) < 15.0 {
+                continue
+            }
+            lastAutoReconnectAttempt[companionId] = now
+
+            Task { [weak self] in
+                await self?.connectOrPairNexLinkSession(for: device, allowPairing: false, silent: true)
+            }
         }
     }
 
@@ -267,7 +354,7 @@ public final class ConnectionManager {
                     self.activeSessionLatencies[companionId] = rtt
                     self.reconcileDevices()
                 } catch {
-                    await self.disconnectNexLinkSession(companionId: companionId)
+                    await self.disconnectNexLinkSession(companionId: companionId, userInitiated: false)
                     break
                 }
             }
@@ -343,7 +430,7 @@ public final class ConnectionManager {
         clearAlerts()
 
         if let companionId = device.companionDeviceId, activeSessions[companionId] != nil {
-            await disconnectNexLinkSession(companionId: companionId)
+            await disconnectNexLinkSession(companionId: companionId, userInitiated: true)
         }
 
         if let wifiSerial = device.wifiSerial {
@@ -390,6 +477,7 @@ public final class ConnectionManager {
                 guard let self else { return }
                 self.latestBonjourServices = services
                 self.reconcileDevices()
+                self.attemptAutoReconnectIfEligible()
             }
         }
         bonjourBrowser.onStateChanged = { [weak self] state in

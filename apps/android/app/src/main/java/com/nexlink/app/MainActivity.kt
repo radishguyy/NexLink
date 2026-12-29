@@ -1,9 +1,12 @@
 package com.nexlink.app
 
-import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,12 +23,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,49 +38,48 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.nexlink.security.KeystoreIdentity
+import androidx.core.content.ContextCompat
 import com.nexlink.security.PinnedMacPeer
-import com.nexlink.transport.DiscoveryAdvertiser
+import com.nexlink.transfer.AndroidTransferItem
 import com.nexlink.transport.DiscoveryState
-import com.nexlink.transport.PendingPairingRequest
+import com.nexlink.transport.NexLinkCompanionService
+import com.nexlink.transport.NexLinkServiceState
 import com.nexlink.transport.SessionServerState
-import com.nexlink.transport.TlsSessionServer
-import java.util.UUID
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private lateinit var identity: DeviceIdentity
-    private lateinit var keystoreIdentity: KeystoreIdentity
-    private lateinit var tlsServer: TlsSessionServer
-    private lateinit var advertiser: DiscoveryAdvertiser
 
-    private var discoveryState by mutableStateOf<DiscoveryState>(DiscoveryState.Stopped)
-    private var sessionState by mutableStateOf<SessionServerState>(SessionServerState.Stopped)
-    private var pendingPairing by mutableStateOf<PendingPairingRequest?>(null)
-    private var pinnedPeers by mutableStateOf<List<PinnedMacPeer>>(emptyList())
     private var networkSnapshot by mutableStateOf(
         LocalNetworkSnapshot(false, false, "Checking…", null)
     )
 
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            NexLinkCompanionService.start(this)
+        }
+
+    private val pickFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                NexLinkServiceState.sendFile(uri)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        identity = DeviceIdentity.fromBuild(loadOrCreateEphemeralId())
-        keystoreIdentity = KeystoreIdentity(this)
-        pinnedPeers = keystoreIdentity.loadPinnedPeers()
+        identity = DeviceIdentity.fromBuild(NexLinkServiceState.loadOrCreateEphemeralId(this))
+        NexLinkServiceState.refreshPinnedPeers(this)
         networkSnapshot = NetworkDiagnostics.inspect(this)
 
-        tlsServer = TlsSessionServer(
-            keystoreIdentity = keystoreIdentity,
-            onStateChanged = { state -> runOnUiThread { sessionState = state } },
-            onPairingPrompt = { prompt -> runOnUiThread { pendingPairing = prompt } },
-            onPinnedPeersChanged = { peers -> runOnUiThread { pinnedPeers = peers } }
-        )
-
-        advertiser = DiscoveryAdvertiser(this) { state ->
-            runOnUiThread { discoveryState = state }
-        }
-
         setContent {
+            val discoveryState by NexLinkServiceState.discoveryState.collectAsState()
+            val sessionState by NexLinkServiceState.sessionState.collectAsState()
+            val pendingPairing by NexLinkServiceState.pendingPairing.collectAsState()
+            val pinnedPeers by NexLinkServiceState.pinnedPeers.collectAsState()
+            val transfers by NexLinkServiceState.transfers.collectAsState()
+
             NexLinkTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -86,32 +90,31 @@ class MainActivity : ComponentActivity() {
                         discoveryState = discoveryState,
                         sessionState = sessionState,
                         pinnedPeers = pinnedPeers,
+                        transfers = transfers,
                         networkSnapshot = networkSnapshot,
-                        onStartService = {
-                            networkSnapshot = NetworkDiagnostics.inspect(this)
-                            val tlsPort = tlsServer.start(identity)
-                            if (tlsPort != null) {
-                                advertiser.start(identity, tlsPort)
-                            }
-                        },
-                        onStopService = {
-                            advertiser.stop()
-                            tlsServer.stop()
-                        },
+                        onStartService = { startCompanionWithPermissionCheck() },
+                        onStopService = { NexLinkCompanionService.stop(this) },
                         onRefreshDiagnostics = {
                             networkSnapshot = NetworkDiagnostics.inspect(this)
-                            pinnedPeers = keystoreIdentity.loadPinnedPeers()
+                            NexLinkServiceState.refreshPinnedPeers(this)
                         },
                         onUnpairPeer = { peerId ->
-                            keystoreIdentity.unpair(peerId)
-                            tlsServer.disconnectPeer(peerId)
-                            pinnedPeers = keystoreIdentity.loadPinnedPeers()
+                            NexLinkServiceState.unpairPeer(this, peerId)
+                        },
+                        onPickFileToSend = {
+                            pickFileLauncher.launch(arrayOf("*/*"))
+                        },
+                        onCancelTransfer = { transferId ->
+                            NexLinkServiceState.cancelTransfer(transferId)
+                        },
+                        onClearTransfers = {
+                            NexLinkServiceState.clearCompletedTransfers()
                         }
                     )
 
                     pendingPairing?.let { prompt ->
                         AlertDialog(
-                            onDismissRequest = { tlsServer.resolvePairingDecision(false) },
+                            onDismissRequest = { NexLinkServiceState.resolvePairing(false) },
                             title = {
                                 Text(
                                     text = "Pair with ${prompt.clientName}?",
@@ -141,12 +144,12 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             confirmButton = {
-                                Button(onClick = { tlsServer.resolvePairingDecision(true) }) {
+                                Button(onClick = { NexLinkServiceState.resolvePairing(true) }) {
                                     Text("Allow")
                                 }
                             },
                             dismissButton = {
-                                TextButton(onClick = { tlsServer.resolvePairingDecision(false) }) {
+                                TextButton(onClick = { NexLinkServiceState.resolvePairing(false) }) {
                                     Text("Reject")
                                 }
                             }
@@ -157,21 +160,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() {
-        if (!isChangingConfigurations) {
-            advertiser.stop()
-            tlsServer.stop()
+    private fun startCompanionWithPermissionCheck() {
+        networkSnapshot = NetworkDiagnostics.inspect(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
         }
-        super.onDestroy()
-    }
-
-    private fun loadOrCreateEphemeralId(): String {
-        val prefs = getSharedPreferences("nexlink_identity", Context.MODE_PRIVATE)
-        val existing = prefs.getString("ephemeral_id", null)
-        if (!existing.isNullOrBlank()) return existing
-        val generated = UUID.randomUUID().toString()
-        prefs.edit().putString("ephemeral_id", generated).apply()
-        return generated
+        NexLinkCompanionService.start(this)
     }
 }
 
@@ -181,17 +182,23 @@ private fun CompanionScreen(
     discoveryState: DiscoveryState,
     sessionState: SessionServerState,
     pinnedPeers: List<PinnedMacPeer>,
+    transfers: List<AndroidTransferItem>,
     networkSnapshot: LocalNetworkSnapshot,
     onStartService: () -> Unit,
     onStopService: () -> Unit,
     onRefreshDiagnostics: () -> Unit,
-    onUnpairPeer: (String) -> Unit
+    onUnpairPeer: (String) -> Unit,
+    onPickFileToSend: () -> Unit,
+    onCancelTransfer: (String) -> Unit,
+    onClearTransfers: () -> Unit
 ) {
     val isRunning = discoveryState is DiscoveryState.Advertising ||
         discoveryState is DiscoveryState.Starting ||
         sessionState is SessionServerState.Listening ||
         sessionState is SessionServerState.Pairing ||
         sessionState is SessionServerState.Authenticated
+
+    val isAuthenticated = sessionState is SessionServerState.Authenticated
 
     Column(
         modifier = Modifier
@@ -214,7 +221,7 @@ private fun CompanionScreen(
             )
         }
 
-        MonochromeSectionCard(title = "Discovery & TLS Session") {
+        MonochromeSectionCard(title = "Discovery & TLS Service") {
             KeyValueLine("Service Type", DeviceIdentity.SERVICE_TYPE, mono = true)
             KeyValueLine("Discovery", discoveryState.label)
             KeyValueLine("TLS Session", sessionState.label)
@@ -231,6 +238,76 @@ private fun CompanionScreen(
                 }
                 OutlinedButton(onClick = onRefreshDiagnostics) {
                     Text("Refresh")
+                }
+            }
+        }
+
+        MonochromeSectionCard(title = "Encrypted File Transfer") {
+            Text(
+                text = "Incoming files from paired Macs save to Downloads/NexLink with SHA-256 verification.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onPickFileToSend,
+                    enabled = isAuthenticated
+                ) {
+                    Text("Send File to Mac")
+                }
+                if (transfers.any { !it.state.isActive }) {
+                    OutlinedButton(onClick = onClearTransfers) {
+                        Text("Clear")
+                    }
+                }
+            }
+
+            if (transfers.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                transfers.forEachIndexed { index, item ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.fileName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "${item.direction.label} · ${formatBytes(item.sizeBytes)} · ${item.state.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (item.state.isActive) {
+                                TextButton(onClick = { onCancelTransfer(item.id) }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+                        if (item.state.isActive) {
+                            LinearProgressIndicator(
+                                progress = { item.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else if (item.savedLocation != null) {
+                            Text(
+                                text = item.savedLocation,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -301,10 +378,19 @@ private fun CompanionScreen(
         }
 
         Text(
-            text = "Local-only TLS 1.3 pairing backed by AndroidKeyStore. No root access, camera, notification, or file permissions are requested.",
+            text = "Runs as a foreground dataSync service using local TLS 1.3 + AndroidKeyStore. No root or broad storage permissions requested.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
     }
 }
 

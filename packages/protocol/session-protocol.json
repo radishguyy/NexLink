@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nexlink.local/schemas/session-protocol.json",
   "title": "NexLink Authenticated Session Protocol v1",
-  "description": "Length-prefixed UTF-8 JSON framing over TLS 1.3 with channel-bound ECDSA P-256 authentication and 6-digit SAS pairing.",
+  "description": "Length-prefixed UTF-8 JSON framing over TLS 1.3 with channel-bound ECDSA P-256 authentication, 6-digit SAS pairing, and bidirectional chunked file transfer.",
   "version": 1,
   "framing": {
     "headerBytes": 4,
@@ -18,6 +18,13 @@
     "sasDomain": "nexlink-sas-v1:<min(fpA,fpB)>:<max(fpA,fpB)>",
     "sasFormula": "bigEndianUInt32(SHA256(sasDomain)[0..3]) % 1000000, zero-padded to 6 digits"
   },
+  "capabilities": ["ping", "files"],
+  "fileTransfer": {
+    "chunkSizeBytes": 65536,
+    "maxFileSizeBytes": 2147483648,
+    "chunkEncoding": "base64",
+    "integrityHash": "sha256-hex"
+  },
   "messageTypes": [
     "auth.challenge",
     "auth.response",
@@ -27,7 +34,14 @@
     "session.ack",
     "session.ping",
     "session.pong",
-    "session.error"
+    "session.error",
+    "file.offer",
+    "file.accept",
+    "file.reject",
+    "file.chunk",
+    "file.complete",
+    "file.ack",
+    "file.cancel"
   ],
   "keepalive": {
     "pingIntervalSeconds": 10,

@@ -10,6 +10,7 @@ public enum CLICommand: Equatable, Sendable {
     case wifiConnect(host: String, connectionPort: Int)
     case wifiDisconnect(serial: String)
     case sessionConnect(host: String, port: Int, allowPairing: Bool)
+    case fileSend(host: String, port: Int, filePath: String)
     case mirror(serial: String, config: MirroringConfig)
     case diagnostics(json: Bool)
 }
@@ -46,6 +47,7 @@ public enum CLIParser {
       nexlink wifi connect <ip> <connection-port> [--adb <path>]
       nexlink wifi disconnect <serial> [--adb <path>]
       nexlink session connect <ip> <tls-port> [--pair]
+      nexlink file send <ip> <tls-port> <file-path>
       nexlink mirror <serial> [--max-size <0|1080|1280|1600>] [--max-fps <30|60>] [--bit-rate <4M|8M|12M|16M>] [--stay-awake] [--turn-screen-off] [--read-only] [--always-on-top] [--adb <path>] [--scrcpy <path>]
       nexlink diagnostics [--json] [--adb <path>] [--scrcpy <path>]
 
@@ -250,6 +252,28 @@ public enum CLIParser {
                     customADBPath: customADBPath,
                     customScrcpyPath: customScrcpyPath
                 )
+            } catch {
+                throw CLIParseError.validation(error.localizedDescription)
+            }
+
+        case "file":
+            guard args.count == 5, args[1] == "send" else {
+                throw CLIParseError.invalidUsage("Usage: nexlink file send <ip> <tls-port> <file-path>")
+            }
+            do {
+                let host = try InputValidator.validateHost(args[2])
+                let port = try InputValidator.validatePort(string: args[3])
+                let path = args[4].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !path.isEmpty else {
+                    throw CLIParseError.validation("File path cannot be empty.")
+                }
+                return ParsedInvocation(
+                    command: .fileSend(host: host, port: port, filePath: path),
+                    customADBPath: customADBPath,
+                    customScrcpyPath: customScrcpyPath
+                )
+            } catch let error as CLIParseError {
+                throw error
             } catch {
                 throw CLIParseError.validation(error.localizedDescription)
             }

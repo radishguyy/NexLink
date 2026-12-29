@@ -5,6 +5,8 @@ import com.nexlink.app.DeviceIdentity
 import com.nexlink.security.KeystoreIdentity
 import com.nexlink.security.PairingCrypto
 import com.nexlink.security.PinnedMacPeer
+import org.json.JSONObject
+import java.io.OutputStream
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
@@ -40,20 +42,28 @@ sealed interface SessionServerState {
 
 /**
  * TLS 1.3 server bound on a local ephemeral port and advertised via `_nexlink._tcp.`.
- * Authenticates connecting Macs via channel-bound ECDSA P-256 signatures and explicit SAS pairing.
+ * Authenticates connecting Macs via channel-bound ECDSA P-256 signatures, explicit SAS pairing,
+ * and multiplexes keepalive pings with bidirectional file transfer frames.
  */
 class TlsSessionServer(
     private val keystoreIdentity: KeystoreIdentity,
     private val onStateChanged: (SessionServerState) -> Unit,
     private val onPairingPrompt: (PendingPairingRequest?) -> Unit,
-    private val onPinnedPeersChanged: (List<PinnedMacPeer>) -> Unit
+    private val onPinnedPeersChanged: (List<PinnedMacPeer>) -> Unit,
+    private val onFileMessage: (JSONObject) -> Unit = {},
+    private val onSessionEnded: () -> Unit = {}
 ) {
     private val secureRandom = SecureRandom()
+    private val outputLock = Any()
     private var executor: ExecutorService? = null
     private var serverSocket: SSLServerSocket? = null
     private var activeClientSocket: SSLSocket? = null
+    private var activeOutput: OutputStream? = null
+
     @Volatile
     private var activeClientId: String? = null
+    @Volatile
+    private var authenticated: Boolean = false
     private var pendingDecision: CompletableFuture<Boolean>? = null
 
     @Volatile
@@ -92,6 +102,25 @@ class TlsSessionServer(
         }
     }
 
+    fun isAuthenticated(): Boolean = authenticated && activeOutput != null
+
+    /**
+     * Thread-safe outbound framed JSON write used by both keepalive pongs and file transfer chunks.
+     */
+    fun sendAuthenticatedEnvelope(json: JSONObject): Boolean {
+        synchronized(outputLock) {
+            val out = activeOutput
+            if (!authenticated || out == null) return false
+            return try {
+                SessionFrameCodec.writeJson(out, json)
+                true
+            } catch (ex: Exception) {
+                Log.w(TAG, "Outbound write failed: ${ex.message}")
+                false
+            }
+        }
+    }
+
     fun resolvePairingDecision(approved: Boolean) {
         pendingDecision?.complete(approved)
         pendingDecision = null
@@ -104,12 +133,16 @@ class TlsSessionServer(
             Thread {
                 try {
                     socket?.let {
-                        sendError(it.outputStream, "peer_unpaired", "Unpaired on Android device.")
+                        synchronized(outputLock) {
+                            sendErrorLocked(it.outputStream, "peer_unpaired", "Unpaired on Android device.")
+                        }
                         it.close()
                     }
                 } catch (_: Exception) {
                 }
             }.start()
+            authenticated = false
+            activeOutput = null
             activeClientSocket = null
             activeClientId = null
         }
@@ -117,13 +150,17 @@ class TlsSessionServer(
 
     fun stop() {
         running = false
+        authenticated = false
         resolvePairingDecision(false)
         val socket = activeClientSocket
         activeClientSocket = null
+        activeOutput = null
         activeClientId = null
         try {
             socket?.let {
-                sendError(it.outputStream, "service_stopped", "Service stopped on Android device.")
+                synchronized(outputLock) {
+                    sendErrorLocked(it.outputStream, "service_stopped", "Service stopped on Android device.")
+                }
                 it.close()
             }
         } catch (_: Exception) {
@@ -135,6 +172,7 @@ class TlsSessionServer(
         serverSocket = null
         executor?.shutdownNow()
         executor = null
+        onSessionEnded()
         onStateChanged(SessionServerState.Stopped)
     }
 
@@ -158,6 +196,10 @@ class TlsSessionServer(
             } catch (ex: Exception) {
                 Log.w(TAG, "TLS client session ended: ${ex.javaClass.simpleName}: ${ex.message}")
             } finally {
+                authenticated = false
+                synchronized(outputLock) {
+                    activeOutput = null
+                }
                 onPairingPrompt(null)
                 pendingDecision = null
                 try {
@@ -166,6 +208,7 @@ class TlsSessionServer(
                 }
                 activeClientSocket = null
                 activeClientId = null
+                onSessionEnded()
                 if (running) {
                     onStateChanged(SessionServerState.Listening(boundPort, fpPrefix))
                 }
@@ -190,12 +233,12 @@ class TlsSessionServer(
             put("fingerprint", serverCertFP)
             put("nonceBase64", nonceBase64)
         }
-        SessionFrameCodec.writeJson(output, challenge)
+        synchronized(outputLock) { SessionFrameCodec.writeJson(output, challenge) }
 
         // 2. Read and cryptographically verify client's auth.response.
         val response = SessionFrameCodec.readJson(input) ?: return
         if (response.optString("type") != "auth.response") {
-            sendError(output, "unexpected_message", "Expected auth.response")
+            synchronized(outputLock) { sendErrorLocked(output, "unexpected_message", "Expected auth.response") }
             return
         }
 
@@ -215,7 +258,7 @@ class TlsSessionServer(
         )
 
         if (!signatureValid) {
-            sendError(output, "invalid_signature", "Client ECDSA signature verification failed.")
+            synchronized(outputLock) { sendErrorLocked(output, "invalid_signature", "Client ECDSA signature verification failed.") }
             return
         }
 
@@ -223,16 +266,17 @@ class TlsSessionServer(
 
         if (!alreadyPinned) {
             if (!pairingRequested) {
-                SessionFrameCodec.writeJson(
-                    output,
-                    SessionFrameCodec.buildEnvelope("pair.reject") {
-                        put("errorMessage", "Mac is not paired yet.")
-                    }
-                )
+                synchronized(outputLock) {
+                    SessionFrameCodec.writeJson(
+                        output,
+                        SessionFrameCodec.buildEnvelope("pair.reject") {
+                            put("errorMessage", "Mac is not paired yet.")
+                        }
+                    )
+                }
                 return
             }
 
-            // Explicit user-approved SAS pairing (60s timeout).
             val sasCode = PairingCrypto.computeSasCode(clientFP, serverCertFP)
             val decisionFuture = CompletableFuture<Boolean>()
             pendingDecision = decisionFuture
@@ -256,12 +300,14 @@ class TlsSessionServer(
             }
 
             if (!approved) {
-                SessionFrameCodec.writeJson(
-                    output,
-                    SessionFrameCodec.buildEnvelope("pair.reject") {
-                        put("errorMessage", "Pairing rejected or timed out on Android.")
-                    }
-                )
+                synchronized(outputLock) {
+                    SessionFrameCodec.writeJson(
+                        output,
+                        SessionFrameCodec.buildEnvelope("pair.reject") {
+                            put("errorMessage", "Pairing rejected or timed out on Android.")
+                        }
+                    )
+                }
                 return
             }
 
@@ -276,32 +322,37 @@ class TlsSessionServer(
             )
             onPinnedPeersChanged(keystoreIdentity.loadPinnedPeers())
 
-            SessionFrameCodec.writeJson(
-                output,
-                SessionFrameCodec.buildEnvelope("pair.confirm") {
-                    put("deviceId", identity.id)
-                    put("deviceName", identity.displayName)
-                }
-            )
+            synchronized(outputLock) {
+                SessionFrameCodec.writeJson(
+                    output,
+                    SessionFrameCodec.buildEnvelope("pair.confirm") {
+                        put("deviceId", identity.id)
+                        put("deviceName", identity.displayName)
+                    }
+                )
+            }
 
-            // Expect session.hello after pair.confirm.
             val hello = SessionFrameCodec.readJson(input) ?: return
             if (hello.optString("type") != "session.hello") {
-                sendError(output, "unexpected_message", "Expected session.hello")
+                synchronized(outputLock) { sendErrorLocked(output, "unexpected_message", "Expected session.hello") }
                 return
             }
         }
 
-        // 3. Confirm authenticated session and enter framed keepalive loop.
-        SessionFrameCodec.writeJson(
-            output,
-            SessionFrameCodec.buildEnvelope("session.ack") {
-                put("deviceId", identity.id)
-                put("deviceName", identity.displayName)
-                put("authenticated", true)
-                put("capabilities", SessionFrameCodec.jsonArrayOf("ping"))
-            }
-        )
+        // 3. Confirm authenticated session and enter multiplexed frame loop.
+        synchronized(outputLock) {
+            activeOutput = output
+            authenticated = true
+            SessionFrameCodec.writeJson(
+                output,
+                SessionFrameCodec.buildEnvelope("session.ack") {
+                    put("deviceId", identity.id)
+                    put("deviceName", identity.displayName)
+                    put("authenticated", true)
+                    put("capabilities", SessionFrameCodec.jsonArrayOf("ping", "files"))
+                }
+            )
+        }
 
         activeClientId = clientId
         onStateChanged(SessionServerState.Authenticated(clientName, clientId))
@@ -309,31 +360,36 @@ class TlsSessionServer(
 
         while (running && !client.isClosed) {
             val msg = SessionFrameCodec.readJson(input) ?: break
-            when (msg.optString("type")) {
-                "session.ping" -> {
+            val type = msg.optString("type")
+            when {
+                type == "session.ping" -> {
                     val ts = msg.optLong("timestampMs", System.currentTimeMillis())
-                    SessionFrameCodec.writeJson(
-                        output,
+                    sendAuthenticatedEnvelope(
                         SessionFrameCodec.buildEnvelope("session.pong") {
                             put("timestampMs", ts)
                         }
                     )
                 }
-                "session.error" -> {
+                type == "session.error" -> {
                     if (msg.optString("errorCode") == "peer_unpaired") {
                         keystoreIdentity.unpair(clientId)
                         onPinnedPeersChanged(keystoreIdentity.loadPinnedPeers())
                         break
                     }
                 }
+                type.startsWith("file.") -> {
+                    onFileMessage(msg)
+                }
                 else -> {
-                    sendError(output, "unsupported_type", "Unsupported frame type '${msg.optString("type")}'")
+                    synchronized(outputLock) {
+                        sendErrorLocked(output, "unsupported_type", "Unsupported frame type '$type'")
+                    }
                 }
             }
         }
     }
 
-    private fun sendError(output: java.io.OutputStream, code: String, message: String) {
+    private fun sendErrorLocked(output: OutputStream, code: String, message: String) {
         try {
             SessionFrameCodec.writeJson(
                 output,

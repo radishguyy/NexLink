@@ -36,3 +36,4 @@ secrets.properties
 *.log
 tmp/
 .cache/
+dist/

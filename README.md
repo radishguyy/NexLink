@@ -12,12 +12,17 @@ NexLink is a native cross-device connectivity ecosystem connecting Android smart
 - Bonjour / mDNS (`_nexlink._tcp`) discovery via `Network.framework` (macOS) and `NsdManager` (Android) with IPv4-preferred resolution and deduplication.
 - Minimal monochrome SwiftUI app (`NexLinkApp`), Jetpack Compose Android companion, and `nexlink` CLI.
 
-### Milestone 2 — Authenticated TLS Sessions, Unified Cards & Screen Mirroring (Implemented)
-- **Authenticated Pairing & TLS 1.3 Session Transport**: `TLSSessionTransport` (`Network.framework`) + `DeviceIdentityManager` (macOS Keychain ECDSA P-256) ↔ Android `TlsSessionServer` (`AndroidKeyStore` ECDSA P-256 TLS server), channel-bound signatures, symmetric 6-digit SAS verification, certificate pinning, and keepalive ping/pong RTT.
+### Milestone 2 — Authenticated TLS Sessions, Unified Cards & Screen Mirroring (Validated)
+- **Authenticated Pairing & TLS 1.3 Session Transport**: `TLSSessionTransport` (`Network.framework`) + `DeviceIdentityManager` (macOS Keychain ECDSA P-256) ↔ Android `TlsSessionServer` (`AndroidKeyStore` ECDSA P-256 TLS server), channel-bound signatures, symmetric 6-digit SAS verification, certificate pinning, bidirectional unpair sync, and keepalive ping/pong RTT.
 - **Unified Multi-Transport Device Cards**: merges simultaneous USB + Wi-Fi ADB attachments for the same physical device (`ro.serialno`) into one logical card while keeping ADB endpoints and companion TLS ports separate.
 - **Screen Mirroring & Remote Input (`scrcpy`, Apache-2.0)**: `ScrcpyExecutableLocator`, `MirroringConfig`, `ScrcpySessionManager`, native SwiftUI `Mirroring` tab, and `nexlink mirror <serial>` CLI command.
 
-Future milestones (NOT implemented yet): virtual webcam (`CoreMediaIO`), bidirectional file transfer, and notification forwarding.
+### Milestone 3 — Always-On Companion & Bidirectional Encrypted File Transfer (Implemented)
+- **Android Foreground Service (`NexLinkCompanionService`)**: runs TLS 1.3 server, `_nexlink._tcp.` discovery, and file transfers in a persistent `dataSync` foreground service across app switching and screen lock, paired with automatic TLS reconnect for pinned peers on macOS.
+- **Bidirectional File Transfer over TLS 1.3**: streaming `64 KiB` chunks with incremental SHA-256 verification, atomic `.part` writes, path-traversal sanitization, native **Files** tab (drag-and-drop + Reveal in Finder), Android document picker + `MediaStore.Downloads` (zero broad storage permissions), and `nexlink file send` CLI.
+- **macOS Packaging & UX**: centered 6-digit SAS pairing modal and `infrastructure/packaging/build-macos-app.sh` to generate `dist/NexLink.app`.
+
+Future milestones (NOT implemented yet): Android notification sync, clipboard sharing, and virtual webcam (`CoreMediaIO`).
 
 ## Target Platforms
 

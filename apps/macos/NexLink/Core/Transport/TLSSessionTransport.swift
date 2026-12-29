@@ -133,8 +133,55 @@ private actor SessionFrameQueue {
     }
 }
 
+/// Coordinates pending `session.ping` / `session.pong` waiters safely across concurrent file traffic.
+private actor PingCoordinator {
+    private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    func waitForPong(timeoutSeconds: TimeInterval) async throws {
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiters[id] = continuation
+                Task {
+                    try? await Task.sleep(for: .seconds(timeoutSeconds))
+                    self.timeout(id: id)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancel(id: id) }
+        }
+    }
+
+    func resolveNextPong() {
+        if let firstKey = waiters.keys.first, let cont = waiters.removeValue(forKey: firstKey) {
+            cont.resume()
+        }
+    }
+
+    func failAll(with error: Error) {
+        let all = waiters
+        waiters.removeAll()
+        for cont in all.values {
+            cont.resume(throwing: error)
+        }
+    }
+
+    private func timeout(id: UUID) {
+        if let cont = waiters.removeValue(forKey: id) {
+            cont.resume(throwing: TLSSessionError.timeout)
+        }
+    }
+
+    private func cancel(id: UUID) {
+        if let cont = waiters.removeValue(forKey: id) {
+            cont.resume(throwing: CancellationError())
+        }
+    }
+}
+
 /// Real TLS 1.3 `DeviceTransport` backed by Apple's `Network.framework` (`NWConnection`).
-/// Implements length-prefixed framing, channel-bound ECDSA authentication, SAS pairing, and cert pinning.
+/// Implements length-prefixed framing, channel-bound ECDSA authentication, SAS pairing,
+/// cert pinning, and a single-reader multiplexed session message router.
 public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
     public let transportType: ConnectionType = .wifi
     public let endpoint: WirelessEndpoint
@@ -143,17 +190,25 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.nexlink.macos.tls-session", qos: .userInitiated)
     private let lock = NSLock()
     private let frameQueue = SessionFrameQueue()
+    private let pingCoordinator = PingCoordinator()
 
     private var connection: NWConnection?
     private var codec = SessionFrameCodec()
     private var observedServerFingerprint: String?
     private var isConnectedState = false
+    private var routerTask: Task<Void, Never>?
 
     public var onDisconnected: (@Sendable (Error?) -> Void)? {
         get { lock.withLock { _onDisconnected } }
         set { lock.withLock { _onDisconnected = newValue } }
     }
     private var _onDisconnected: (@Sendable (Error?) -> Void)?
+
+    public var onMessageReceived: (@Sendable (SessionMessage) -> Void)? {
+        get { lock.withLock { _onMessageReceived } }
+        set { lock.withLock { _onMessageReceived = newValue } }
+    }
+    private var _onMessageReceived: (@Sendable (SessionMessage) -> Void)?
 
     public init(
         endpoint: WirelessEndpoint,
@@ -178,8 +233,6 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
         sec_protocol_options_set_min_tls_protocol_version(secOptions, .TLSv12)
         sec_protocol_options_set_max_tls_protocol_version(secOptions, .TLSv13)
 
-        // Capture leaf certificate SHA-256 fingerprint for pinning / SAS verification.
-        // Self-signed LAN certs are authenticated via pinned SHA-256 + SAS in the handshake layer.
         sec_protocol_options_set_verify_block(secOptions, { [weak self] _, secTrust, complete in
             let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
             guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
@@ -255,7 +308,8 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
         }
     }
 
-    /// Performs the NexLink v1 authenticated handshake (and optional explicit SAS pairing) over the active TLS link.
+    /// Performs the NexLink v1 authenticated handshake (and optional explicit SAS pairing) over the active TLS link,
+    /// then automatically starts the multiplexed message router for pings and bidirectional file transfer.
     public func performHandshake(
         allowPairing: Bool,
         onPairingPrompt: (@Sendable (ActivePairingPrompt) -> Void)? = nil
@@ -277,7 +331,6 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
             throw TLSSessionError.unexpectedMessage("Expected auth.challenge, got \(challenge.type.rawValue).")
         }
 
-        // Channel binding check: claimed cert fingerprint MUST match the observed TLS leaf cert.
         guard claimedFP == observedFP else {
             throw TLSSessionError.certificateFingerprintMismatch(expected: claimedFP, actual: observedFP)
         }
@@ -326,7 +379,7 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
         )
         try await sendMessage(response)
 
-        // 3. Await pair.confirm / pair.reject / session.ack (65s window for user approval on phone).
+        // 3. Await pair.confirm / pair.reject / session.ack
         var newlyPaired = false
         while true {
             let waitSeconds: TimeInterval = isAlreadyPinned ? 10 : 65
@@ -347,7 +400,7 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
                     type: .sessionHello,
                     deviceId: localId,
                     deviceName: localName,
-                    capabilities: ["ping"]
+                    capabilities: ["ping", "files"]
                 ))
             case .pairReject:
                 throw TLSSessionError.pairingRejected(message.errorMessage ?? "Rejected on Android device.")
@@ -364,6 +417,7 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
                     try await identityManager.pinPeer(pin)
                     newlyPaired = true
                 }
+                startSessionRouter()
                 return AuthenticatedSessionInfo(
                     peerDeviceId: peerId,
                     peerDeviceName: peerName,
@@ -379,18 +433,11 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
         }
     }
 
-    /// Sends a `session.ping` frame and waits for a matching `session.pong`, returning round-trip milliseconds.
+    /// Sends a `session.ping` frame and waits for a `session.pong` routed via the multiplexed reader loop.
     public func ping(timeoutSeconds: TimeInterval = 5.0) async throws -> Int {
         let startMs = Int64(Date().timeIntervalSince1970 * 1000)
         try await sendMessage(SessionMessage(type: .sessionPing, timestampMs: startMs))
-
-        guard let data = try await frameQueue.next(timeoutSeconds: timeoutSeconds) else {
-            throw TLSSessionError.timeout
-        }
-        let message = try SessionFrameCodec.decodeMessage(from: data)
-        guard message.type == .sessionPong else {
-            throw TLSSessionError.unexpectedMessage("Expected session.pong, got \(message.type.rawValue).")
-        }
+        try await pingCoordinator.waitForPong(timeoutSeconds: timeoutSeconds)
         let endMs = Int64(Date().timeIntervalSince1970 * 1000)
         return max(0, Int(endMs - startMs))
     }
@@ -442,23 +489,66 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
     }
 
     public func disconnect() async {
-        let conn: NWConnection? = lock.withLock {
+        let (conn, task): (NWConnection?, Task<Void, Never>?) = lock.withLock {
             isConnectedState = false
             let c = connection
+            let t = routerTask
             connection = nil
-            return c
+            routerTask = nil
+            return (c, t)
         }
+        task?.cancel()
         conn?.cancel()
         await frameQueue.finish(throwing: nil)
+        await pingCoordinator.failAll(with: TransportError.notConnected)
+    }
+
+    private func startSessionRouter() {
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                while !Task.isCancelled {
+                    guard let frame = try await self.frameQueue.next() else {
+                        await self.pingCoordinator.failAll(with: TransportError.notConnected)
+                        self.onDisconnected?(nil)
+                        return
+                    }
+                    guard let message = try? SessionFrameCodec.decodeMessage(from: frame) else {
+                        continue
+                    }
+                    switch message.type {
+                    case .sessionPing:
+                        try? await self.sendMessage(SessionMessage(type: .sessionPong, timestampMs: message.timestampMs))
+                    case .sessionPong:
+                        await self.pingCoordinator.resolveNextPong()
+                    case .sessionError where message.errorCode == "peer_unpaired" || message.errorCode == "service_stopped":
+                        let reason = message.errorMessage ?? message.errorCode ?? "Session closed by Android."
+                        let err = TLSSessionError.handshakeFailed(reason)
+                        await self.pingCoordinator.failAll(with: err)
+                        self.onDisconnected?(err)
+                        await self.disconnect()
+                        return
+                    default:
+                        self.onMessageReceived?(message)
+                    }
+                }
+            } catch {
+                await self.pingCoordinator.failAll(with: error)
+                self.onDisconnected?(error)
+            }
+        }
+        lock.withLock {
+            routerTask?.cancel()
+            routerTask = task
+        }
     }
 
     private func startReceiveLoop(on conn: NWConnection) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let error {
-                let handler = self.onDisconnected
-                Task { await self.frameQueue.finish(throwing: TransportError.connectionFailed(error.localizedDescription)) }
-                handler?(TransportError.connectionFailed(error.localizedDescription))
+                let wrapped = TransportError.connectionFailed(error.localizedDescription)
+                Task { await self.frameQueue.finish(throwing: wrapped) }
                 return
             }
             if let data, !data.isEmpty {
@@ -467,19 +557,6 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
                         try self.codec.appendAndExtractFrames(data)
                     }
                     if !frames.isEmpty {
-                        // Inspect for immediate server-initiated disconnect notices (`peer_unpaired`, `service_stopped`).
-                        for frame in frames {
-                            if let msg = try? SessionFrameCodec.decodeMessage(from: frame),
-                               msg.type == .sessionError,
-                               (msg.errorCode == "peer_unpaired" || msg.errorCode == "service_stopped") {
-                                let reason = msg.errorMessage ?? msg.errorCode ?? "Session closed by Android."
-                                let handler = self.onDisconnected
-                                Task { await self.frameQueue.finish(throwing: TLSSessionError.handshakeFailed(reason)) }
-                                handler?(TLSSessionError.handshakeFailed(reason))
-                                conn.cancel()
-                                return
-                            }
-                        }
                         Task {
                             for frame in frames {
                                 await self.frameQueue.push(frame)
@@ -493,9 +570,7 @@ public final class TLSSessionTransport: DeviceTransport, @unchecked Sendable {
                 }
             }
             if isComplete {
-                let handler = self.onDisconnected
                 Task { await self.frameQueue.finish(throwing: nil) }
-                handler?(nil)
                 return
             }
             self.startReceiveLoop(on: conn)

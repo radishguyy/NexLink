@@ -113,6 +113,13 @@ public enum SessionMessageType: String, Codable, Sendable, Equatable {
     case sessionPing = "session.ping"
     case sessionPong = "session.pong"
     case sessionError = "session.error"
+    case fileOffer = "file.offer"
+    case fileAccept = "file.accept"
+    case fileReject = "file.reject"
+    case fileChunk = "file.chunk"
+    case fileComplete = "file.complete"
+    case fileAck = "file.ack"
+    case fileCancel = "file.cancel"
 }
 
 /// Wire envelope transmitted as UTF-8 JSON inside each length-prefixed frame.
@@ -132,6 +139,16 @@ public struct SessionMessage: Codable, Sendable, Equatable {
     public let errorCode: String?
     public let errorMessage: String?
 
+    // File transfer fields (Milestone 3B)
+    public let transferId: String?
+    public let fileName: String?
+    public let mimeType: String?
+    public let sizeBytes: Int64?
+    public let offset: Int64?
+    public let chunkBase64: String?
+    public let sha256Hex: String?
+    public let verified: Bool?
+
     public init(
         version: Int = 1,
         type: SessionMessageType,
@@ -146,7 +163,15 @@ public struct SessionMessage: Codable, Sendable, Equatable {
         capabilities: [String]? = nil,
         timestampMs: Int64? = nil,
         errorCode: String? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        transferId: String? = nil,
+        fileName: String? = nil,
+        mimeType: String? = nil,
+        sizeBytes: Int64? = nil,
+        offset: Int64? = nil,
+        chunkBase64: String? = nil,
+        sha256Hex: String? = nil,
+        verified: Bool? = nil
     ) {
         self.version = version
         self.type = type
@@ -162,6 +187,14 @@ public struct SessionMessage: Codable, Sendable, Equatable {
         self.timestampMs = timestampMs
         self.errorCode = errorCode
         self.errorMessage = errorMessage
+        self.transferId = transferId
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+        self.offset = offset
+        self.chunkBase64 = chunkBase64
+        self.sha256Hex = sha256Hex
+        self.verified = verified
     }
 }
 
@@ -192,5 +225,49 @@ public enum PairingSAS {
     public static func authSignaturePayload(serverCertFingerprint: String, nonceBase64: String) -> Data {
         let normalizedFP = serverCertFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return Data("nexlink-auth-v1:\(normalizedFP):\(nonceBase64)".utf8)
+    }
+}
+
+/// Sanitizes untrusted peer filenames to prevent path traversal, hidden-dot spoofing, and invalid characters.
+/// Matches Android `FileNameSanitizer` identically.
+public enum FileNameSanitizer {
+    public static let maxLength = 180
+
+    public static func sanitize(_ rawName: String) -> String {
+        // Normalize Windows and POSIX path separators and take only the trailing path component.
+        let unified = rawName.replacingOccurrences(of: "\\", with: "/")
+        let lastComponent = unified.split(separator: "/").last.map(String.init) ?? ""
+
+        // Strip ASCII control characters (0x00...0x1F, 0x7F) and disallowed filename characters.
+        let forbidden: Set<Character> = [":", "*", "?", "\"", "<", ">", "|"]
+        var cleaned = String(lastComponent.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 && scalar.value != 0x7F && !forbidden.contains(Character(scalar))
+        })
+
+        // Collapse path traversal sequences and trim leading/trailing whitespace & dots.
+        while cleaned.contains("..") {
+            cleaned = cleaned.replacingOccurrences(of: "..", with: ".")
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if cleaned.isEmpty {
+            return "nexlink-file"
+        }
+
+        if cleaned.count > maxLength {
+            let ext = (cleaned as NSString).pathExtension
+            if !ext.isEmpty && ext.count <= 12 {
+                let stemLimit = max(1, maxLength - ext.count - 1)
+                let stem = String(((cleaned as NSString).deletingPathExtension).prefix(stemLimit))
+                return "\(stem).\(ext)"
+            }
+            return String(cleaned.prefix(maxLength))
+        }
+
+        return cleaned
     }
 }

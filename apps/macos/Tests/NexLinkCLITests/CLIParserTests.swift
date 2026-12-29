@@ -34,6 +34,9 @@ final class CLIParserTests: XCTestCase {
         let session = try CLIParser.parse(arguments: ["session", "connect", "192.168.1.12", "51234", "--pair"])
         XCTAssertEqual(session.command, .sessionConnect(host: "192.168.1.12", port: 51234, allowPairing: true))
 
+        let fileSend = try CLIParser.parse(arguments: ["file", "send", "192.168.1.12", "51234", "/tmp/test.pdf"])
+        XCTAssertEqual(fileSend.command, .fileSend(host: "192.168.1.12", port: 51234, filePath: "/tmp/test.pdf"))
+
         let mirror = try CLIParser.parse(arguments: [
             "mirror", "6b293430",
             "--max-size", "1080",

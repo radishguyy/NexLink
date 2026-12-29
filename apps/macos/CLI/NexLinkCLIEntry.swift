@@ -54,6 +54,10 @@ struct NexLinkCLIEntry {
             let exitCode = await runSessionConnect(host: host, port: port, allowPairing: allowPairing)
             exit(exitCode)
 
+        case .fileSend(let host, let port, let filePath):
+            let exitCode = await runFileSend(host: host, port: port, filePath: filePath)
+            exit(exitCode)
+
         case .mirror(let serial, let config):
             let exitCode = await runMirror(
                 serial: serial,
@@ -300,6 +304,46 @@ struct NexLinkCLIEntry {
             }
             let rtt = try await transport.ping()
             print("Authenticated TLS session with \(info.peerDeviceName) (\(info.peerDeviceId)) — ping RTT: \(rtt) ms")
+            await transport.disconnect()
+            return 0
+        } catch {
+            printError(error.localizedDescription)
+            return 1
+        }
+    }
+
+    private static func runFileSend(host: String, port: Int, filePath: String) async -> Int32 {
+        let fileURL = URL(fileURLWithPath: (filePath as NSString).expandingTildeInPath)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            printError("File not found: \(fileURL.path)")
+            return 2
+        }
+
+        do {
+            let endpoint = try WirelessEndpoint(host: host, port: port)
+            let transport = TLSSessionTransport(endpoint: endpoint)
+            try await transport.connect()
+            let info = try await transport.performHandshake(allowPairing: true) { prompt in
+                print("Pairing verification code for \(prompt.deviceName): \(prompt.sasCode)")
+                print("Confirm this 6-digit code matches your Android device and tap Allow.")
+                fflush(stdout)
+            }
+
+            let transferManager = await MainActor.run { FileTransferManager() }
+            let item = try await transferManager.sendFileSync(
+                at: fileURL,
+                peerDeviceId: info.peerDeviceId,
+                peerDeviceName: info.peerDeviceName,
+                transport: transport
+            ) { sent, total in
+                if total > 0 {
+                    let pct = Int((Double(sent) / Double(total)) * 100.0)
+                    fputs("\rSending \(fileURL.lastPathComponent): \(pct)% (\(sent)/\(total) bytes)", stderr)
+                    fflush(stderr)
+                }
+            }
+            fputs("\n", stderr)
+            print("Verified transfer of '\(item.fileName)' (\(item.sizeBytes) bytes) SHA-256: \(item.sha256Hex ?? "-")")
             await transport.disconnect()
             return 0
         } catch {

@@ -76,6 +76,19 @@ public struct SettingsView: View {
                 }
 
                 MonochromeCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("TLS Session Preferences")
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                        Toggle("Auto-reconnect pinned Android peers on Bonjour discovery", isOn: $manager.autoReconnectPinnedPeers)
+                            .font(.callout)
+                        Text("Incoming files from TLS-paired peers save automatically to ~/Downloads/NexLink with SHA-256 verification.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                MonochromeCard {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Security Boundaries")
                             .font(.subheadline)
