@@ -49,6 +49,7 @@ public struct MirroringConfig: Codable, Sendable, Equatable {
     public var turnScreenOff: Bool
     public var readOnly: Bool
     public var alwaysOnTop: Bool
+    public var borderless: Bool
     public var windowTitle: String?
 
     public init(
@@ -59,6 +60,7 @@ public struct MirroringConfig: Codable, Sendable, Equatable {
         turnScreenOff: Bool = false,
         readOnly: Bool = false,
         alwaysOnTop: Bool = false,
+        borderless: Bool = false,
         windowTitle: String? = nil
     ) {
         self.maxSize = maxSize
@@ -68,7 +70,33 @@ public struct MirroringConfig: Codable, Sendable, Equatable {
         self.turnScreenOff = turnScreenOff
         self.readOnly = readOnly
         self.alwaysOnTop = alwaysOnTop
+        self.borderless = borderless
         self.windowTitle = windowTitle
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case maxSize
+        case maxFPS
+        case bitRate
+        case stayAwake
+        case turnScreenOff
+        case readOnly
+        case alwaysOnTop
+        case borderless
+        case windowTitle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.maxSize = try container.decodeIfPresent(MirroringMaxSize.self, forKey: .maxSize) ?? .p1280
+        self.maxFPS = try container.decodeIfPresent(MirroringMaxFPS.self, forKey: .maxFPS) ?? .fps60
+        self.bitRate = try container.decodeIfPresent(MirroringBitRate.self, forKey: .bitRate) ?? .mbps8
+        self.stayAwake = try container.decodeIfPresent(Bool.self, forKey: .stayAwake) ?? true
+        self.turnScreenOff = try container.decodeIfPresent(Bool.self, forKey: .turnScreenOff) ?? false
+        self.readOnly = try container.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
+        self.alwaysOnTop = try container.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
+        self.borderless = try container.decodeIfPresent(Bool.self, forKey: .borderless) ?? false
+        self.windowTitle = try container.decodeIfPresent(String.self, forKey: .windowTitle)
     }
 
     /// Builds validated argument array targeting an explicit ADB serial (`-s`).
@@ -100,6 +128,9 @@ public struct MirroringConfig: Codable, Sendable, Equatable {
         }
         if alwaysOnTop {
             args.append("--always-on-top")
+        }
+        if borderless {
+            args.append("--window-borderless")
         }
         if let title = sanitizedWindowTitle() {
             args.append(contentsOf: ["--window-title", title])

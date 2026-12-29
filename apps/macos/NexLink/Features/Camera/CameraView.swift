@@ -179,176 +179,244 @@ public struct CameraView: View {
         @Bindable var camera = manager.camera
         let isActive = camera.state.isActive
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Camera")
-                            .font(.title2.weight(.semibold))
+        VStack(spacing: 0) {
+            // Top utility bar
+            HStack {
+                if isActive {
+                    HStack(spacing: 7) {
+                        LiveStatusDot(isActive: true, isPulsing: true)
+                        Text(camera.state.displayName)
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(NotionPalette.ink)
-                        HStack(spacing: 6) {
-                            LiveStatusDot(isActive: isActive, isPulsing: isActive)
-                            Text(camera.state.displayName)
-                                .font(.caption)
-                                .foregroundStyle(NotionPalette.muted)
-                        }
-                    }
-                    Spacer()
-                    Button(action: onOpenPopout) {
-                        Label("Pop Out", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .buttonStyle(NotionButtonStyle(.ghost, compact: true))
-                }
-
-                if let localError {
-                    FeedbackBanner(icon: "exclamationmark.triangle", message: localError, isError: true) {
-                        self.localError = nil
-                    }
-                } else if case .failed(let message) = camera.state {
-                    FeedbackBanner(icon: "exclamationmark.triangle", message: message, isError: true)
-                }
-
-                // Hero 16:9 canvas.
-                ZStack {
-                    RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
-                        .fill(Color.black)
-
-                    if isActive {
-                        CameraPreviewCanvas(
-                            broadcaster: camera.broadcaster,
-                            mirrored: camera.config.mirrorHorizontally
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius))
-                    } else {
-                        VStack(spacing: 10) {
-                            Image(systemName: "video")
-                                .font(.system(size: 28, weight: .light))
-                                .foregroundStyle(.white.opacity(0.6))
-                            Text(authenticatedPeers.isEmpty
-                                 ? "Pair and connect your phone from Home first"
-                                 : "Ready to stream from your Android camera")
-                                .font(.callout)
-                                .foregroundStyle(.white.opacity(0.7))
-                        }
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                .overlay(
-                    RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
-                        .strokeBorder(NotionPalette.border, lineWidth: 1)
-                )
-
-                // Clean, focused action bar.
-                HStack(spacing: 8) {
-                    if isActive {
-                        Button("Stop Camera") {
-                            Task { await camera.stopCamera() }
-                        }
-                        .buttonStyle(NotionButtonStyle(.secondary))
-                    } else {
-                        Button("Start Camera") {
-                            localError = nil
-                            Task { await camera.startCamera(forPeerId: selectedPeerId) }
-                        }
-                        .buttonStyle(NotionButtonStyle(.primary))
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(selectedPeerId.isEmpty)
-                    }
-
-                    Button {
-                        camera.config.lens = camera.config.lens == .back ? .front : .back
-                        if camera.config.lens == .front {
-                            camera.config.torchEnabled = false
-                        }
-                        Task { await camera.updateLiveControls() }
-                    } label: {
-                        Label(camera.config.lens == .back ? "Back" : "Front", systemImage: "arrow.triangle.2.circlepath.camera")
-                    }
-                    .buttonStyle(NotionButtonStyle(.secondary))
-
-                    Button {
-                        camera.config.torchEnabled.toggle()
-                        Task { await camera.updateLiveControls() }
-                    } label: {
-                        Image(systemName: camera.config.torchEnabled ? "flashlight.on.fill" : "flashlight.off.fill")
-                    }
-                    .buttonStyle(NotionButtonStyle(camera.config.torchEnabled ? .primary : .secondary))
-                    .disabled(camera.config.lens == .front)
-                    .help("Toggle flash / torch")
-
-                    Button {
-                        camera.config.mirrorHorizontally.toggle()
-                    } label: {
-                        Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                    }
-                    .buttonStyle(NotionButtonStyle(camera.config.mirrorHorizontally ? .primary : .secondary))
-                    .help("Mirror horizontally")
-
-                    Spacer()
-                }
-
-                NotionDisclosure(
-                    "Options & Webcam Guide",
-                    subtitle: "\(camera.config.resolution.rawValue) · \(camera.config.fps.displayName)",
-                    isExpanded: $showOptions
-                ) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if authenticatedPeers.count > 1 {
-                            Picker("Phone", selection: $selectedPeerId) {
-                                ForEach(authenticatedPeers, id: \.id) { peer in
-                                    Text(peer.name).tag(peer.id)
-                                }
-                            }
-                            .disabled(isActive)
-                        }
-
-                        optionRow("Resolution") {
-                            NotionSegmentedControl(options: CameraResolution.allCases, selection: $camera.config.resolution) {
-                                $0 == .p720 ? "720p" : "1080p"
-                            }
-                            .disabled(isActive)
-                        }
-                        optionRow("Frame Rate") {
-                            NotionSegmentedControl(options: CameraFPS.allCases, selection: $camera.config.fps) { $0.displayName }
-                                .disabled(isActive)
-                        }
-                        optionRow("Bitrate") {
-                            NotionSegmentedControl(options: CameraBitRate.allCases, selection: $camera.config.bitRate) { $0.displayName }
-                                .disabled(isActive)
-                        }
-
-                        if let serial = firstADBSerial, let scrcpyPath = manager.mirroring.scrcpyPath {
-                            Divider().overlay(NotionPalette.border)
-                            Button("Open via scrcpy Camera") {
-                                localError = nil
-                                do {
-                                    try camera.launchScrcpyCameraPreview(
-                                        serial: serial,
-                                        facing: camera.config.lens,
-                                        scrcpyPath: scrcpyPath,
-                                        adbPath: manager.adbPath
-                                    )
-                                } catch {
-                                    localError = error.localizedDescription
-                                }
-                            }
-                            .buttonStyle(NotionButtonStyle(.secondary, compact: true))
-                        }
-
-                        Divider().overlay(NotionPalette.border)
-                        Text("For Zoom, Google Meet, or Discord on a free Apple ID: click Pop Out above, capture the 'NexLink Camera' window in OBS Studio, and start OBS Virtual Camera.")
-                            .font(.caption)
-                            .foregroundStyle(NotionPalette.muted)
-                    }
-                }
+                Spacer()
+                HeroPillButton("Pop Out", symbol: "arrow.up.left.and.arrow.down.right", action: onOpenPopout)
             }
-            .padding(28)
-            .frame(maxWidth: 760, alignment: .leading)
+            .padding(.horizontal, 26)
+            .padding(.top, 16)
+
+            if let localError {
+                FeedbackBanner(icon: "exclamationmark.triangle", message: localError, isError: true) {
+                    self.localError = nil
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 10)
+            } else if case .failed(let message) = camera.state {
+                FeedbackBanner(icon: "exclamationmark.triangle", message: message, isError: true)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 10)
+            }
+
+            if isActive {
+                activeCameraStage(camera: camera)
+            } else {
+                idleCameraHeroStage(camera: camera)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(NotionPalette.canvas)
         .onAppear { syncSelection() }
         .onChange(of: authenticatedPeers.map(\.id)) { _, _ in syncSelection() }
+    }
+
+    @ViewBuilder
+    private func idleCameraHeroStage(camera: CameraSessionManager) -> some View {
+        @Bindable var cam = camera
+        VStack(spacing: 0) {
+            Spacer(minLength: 14)
+
+            HeroGlyphBadge(
+                symbol: "video",
+                isConnected: !authenticatedPeers.isEmpty,
+                isPulsing: false
+            )
+            .padding(.bottom, 16)
+
+            Text(authenticatedPeers.first.map { "\($0.name) Camera" } ?? "Android Camera")
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(NotionPalette.ink)
+                .padding(.bottom, 6)
+
+            Text(
+                authenticatedPeers.isEmpty
+                    ? "Pair and connect your phone from Home to stream wireless H.264 video."
+                    : "\(cam.config.lens == .back ? "Back" : "Front") lens · \(cam.config.resolution.rawValue) · \(cam.config.fps.displayName) over encrypted Wi-Fi."
+            )
+            .font(.callout)
+            .foregroundStyle(NotionPalette.muted)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 440)
+            .padding(.bottom, 18)
+
+            HStack(spacing: 8) {
+                HeroPillButton(
+                    cam.config.lens == .back ? "Back Lens" : "Front Lens",
+                    symbol: "arrow.triangle.2.circlepath.camera"
+                ) {
+                    toggleLens(camera: cam)
+                }
+
+                HeroPillButton(
+                    "Mirror",
+                    symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    isSelected: cam.config.mirrorHorizontally
+                ) {
+                    cam.config.mirrorHorizontally.toggle()
+                }
+
+                HeroPillButton("Options & Guide", symbol: "slider.horizontal.3", isSelected: showOptions) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showOptions.toggle()
+                    }
+                }
+            }
+
+            if showOptions {
+                optionsCard(camera: cam, isActive: false)
+                    .padding(.top, 14)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            Spacer(minLength: 16)
+
+            HeroActionButton(
+                title: "Start",
+                isActiveStop: false,
+                isDisabled: selectedPeerId.isEmpty
+            ) {
+                localError = nil
+                Task { await cam.startCamera(forPeerId: selectedPeerId) }
+            }
+            .keyboardShortcut(.defaultAction)
+            .padding(.bottom, 26)
+        }
+        .padding(.horizontal, 32)
+    }
+
+    @ViewBuilder
+    private func activeCameraStage(camera: CameraSessionManager) -> some View {
+        @Bindable var cam = camera
+        VStack(spacing: 14) {
+            Spacer(minLength: 4)
+
+            CameraPreviewCanvas(
+                broadcaster: cam.broadcaster,
+                mirrored: cam.config.mirrorHorizontally
+            )
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: MonochromeTheme.floatingRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: MonochromeTheme.floatingRadius, style: .continuous)
+                    .strokeBorder(NotionPalette.border, lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 6)
+
+            HStack(spacing: 8) {
+                HeroPillButton(
+                    cam.config.lens == .back ? "Back" : "Front",
+                    symbol: "arrow.triangle.2.circlepath.camera"
+                ) {
+                    toggleLens(camera: cam)
+                }
+
+                HeroPillButton(
+                    "Torch",
+                    symbol: cam.config.torchEnabled ? "flashlight.on.fill" : "flashlight.off.fill",
+                    isSelected: cam.config.torchEnabled
+                ) {
+                    cam.config.torchEnabled.toggle()
+                    Task { await cam.updateLiveControls() }
+                }
+                .disabled(cam.config.lens == .front)
+
+                HeroPillButton(
+                    "Mirror",
+                    symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    isSelected: cam.config.mirrorHorizontally
+                ) {
+                    cam.config.mirrorHorizontally.toggle()
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            HeroActionButton(
+                title: "Stop",
+                isActiveStop: true,
+                isDisabled: false
+            ) {
+                Task { await cam.stopCamera() }
+            }
+            .padding(.bottom, 22)
+        }
+        .padding(.horizontal, 28)
+    }
+
+    @ViewBuilder
+    private func optionsCard(camera: CameraSessionManager, isActive: Bool) -> some View {
+        @Bindable var cam = camera
+        MonochromeCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                if authenticatedPeers.count > 1 {
+                    Picker("Phone", selection: $selectedPeerId) {
+                        ForEach(authenticatedPeers, id: \.id) { peer in
+                            Text(peer.name).tag(peer.id)
+                        }
+                    }
+                    .disabled(isActive)
+                }
+
+                optionRow("Resolution") {
+                    NotionSegmentedControl(options: CameraResolution.allCases, selection: $cam.config.resolution) {
+                        $0 == .p720 ? "720p" : "1080p"
+                    }
+                    .disabled(isActive)
+                }
+                optionRow("Frame Rate") {
+                    NotionSegmentedControl(options: CameraFPS.allCases, selection: $cam.config.fps) { $0.displayName }
+                        .disabled(isActive)
+                }
+                optionRow("Bitrate") {
+                    NotionSegmentedControl(options: CameraBitRate.allCases, selection: $cam.config.bitRate) { $0.displayName }
+                        .disabled(isActive)
+                }
+
+                if let serial = firstADBSerial, let scrcpyPath = manager.mirroring.scrcpyPath {
+                    Divider().overlay(NotionPalette.border)
+                    Button("Open via scrcpy Camera") {
+                        localError = nil
+                        do {
+                            try cam.launchScrcpyCameraPreview(
+                                serial: serial,
+                                facing: cam.config.lens,
+                                scrcpyPath: scrcpyPath,
+                                adbPath: manager.adbPath
+                            )
+                        } catch {
+                            localError = error.localizedDescription
+                        }
+                    }
+                    .buttonStyle(NotionButtonStyle(.secondary, compact: true))
+                }
+
+                Divider().overlay(NotionPalette.border)
+                Text("Webcam tip: Click Pop Out above, capture 'NexLink Camera' in OBS Studio, and start OBS Virtual Camera for Zoom / Meet / Discord.")
+                    .font(.caption)
+                    .foregroundStyle(NotionPalette.muted)
+            }
+        }
+        .frame(maxWidth: 480)
+    }
+
+    private func toggleLens(camera: CameraSessionManager) {
+        camera.config.lens = camera.config.lens == .back ? .front : .back
+        if camera.config.lens == .front {
+            camera.config.torchEnabled = false
+        }
+        if camera.state.isActive {
+            Task { await camera.updateLiveControls() }
+        }
     }
 
     private func optionRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
@@ -356,7 +424,7 @@ public struct CameraView: View {
             Text(label)
                 .font(.caption)
                 .foregroundStyle(NotionPalette.muted)
-                .frame(width: 84, alignment: .leading)
+                .frame(width: 80, alignment: .leading)
             control()
             Spacer()
         }

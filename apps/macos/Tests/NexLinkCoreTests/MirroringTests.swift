@@ -46,6 +46,14 @@ final class MirroringTests: XCTestCase {
         ])
     }
 
+    func testBorderlessFlagAppendedOnlyWhenEnabled() throws {
+        let defaultArgs = try MirroringConfig().buildArguments(forSerial: "6b293430")
+        XCTAssertFalse(defaultArgs.contains("--window-borderless"))
+
+        let borderlessArgs = try MirroringConfig(borderless: true).buildArguments(forSerial: "6b293430")
+        XCTAssertTrue(borderlessArgs.contains("--window-borderless"))
+    }
+
     func testReadOnlySuppressesControlFlagsAndRejectsBadSerial() throws {
         let readOnlyConfig = MirroringConfig(
             maxSize: .native,

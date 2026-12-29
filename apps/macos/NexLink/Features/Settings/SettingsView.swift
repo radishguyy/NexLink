@@ -6,6 +6,9 @@ public struct SettingsView: View {
     @Binding public var appearance: AppAppearance
     public let onAddDevice: () -> Void
 
+    @AppStorage(NexLinkPreferences.autoHideWhileMirroringKey)
+    private var autoHideWhileMirroring: Bool = true
+
     @State private var draftADBPath: String = ""
     @State private var draftScrcpyPath: String = ""
     @State private var showDiagnostics = false
@@ -22,12 +25,12 @@ public struct SettingsView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Settings")
                         .font(.title2.weight(.semibold))
                         .foregroundStyle(NotionPalette.ink)
-                    Text("Appearance, paired phones, and local tools.")
+                    Text("Appearance, mirroring behavior, and paired phones.")
                         .font(.callout)
                         .foregroundStyle(NotionPalette.muted)
                 }
@@ -39,7 +42,7 @@ public struct SettingsView: View {
                             Text("Appearance")
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(NotionPalette.ink)
-                            Text("Pure black & white monochrome theme.")
+                            Text("Monochrome frosted-glass theme.")
                                 .font(.caption)
                                 .foregroundStyle(NotionPalette.muted)
                         }
@@ -48,9 +51,25 @@ public struct SettingsView: View {
                     }
                 }
 
-                // Connection & Paired Phones
+                // Workspace & Connection
                 MonochromeCard {
                     VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Auto-hide window while mirroring")
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(NotionPalette.ink)
+                                Text("Hide NexLink when mirroring starts and reveal controls when hovering the top center of the screen.")
+                                    .font(.caption)
+                                    .foregroundStyle(NotionPalette.muted)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $autoHideWhileMirroring)
+                                .labelsHidden()
+                        }
+
+                        Divider().overlay(NotionPalette.border)
+
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Auto-reconnect paired phone")
@@ -97,7 +116,6 @@ public struct SettingsView: View {
                     }
                 }
 
-                // Collapsed Technical Diagnostics & Paths
                 NotionDisclosure(
                     "Diagnostics & Paths",
                     subtitle: manager.adbPath != nil && manager.mirroring.scrcpyPath != nil ? "All tools ready" : "Check paths",
@@ -128,8 +146,10 @@ public struct SettingsView: View {
                     }
                 }
             }
-            .padding(28)
-            .frame(maxWidth: 760, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.top, 28)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 720, alignment: .leading)
         }
         .background(NotionPalette.canvas)
         .onAppear {

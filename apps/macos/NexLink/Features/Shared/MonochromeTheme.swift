@@ -2,6 +2,12 @@ import AppKit
 import SwiftUI
 import NexLinkCore
 
+/// Shared preference keys used across macOS UI and window controllers.
+public enum NexLinkPreferences {
+    public static let appAppearanceKey = "nexlink.appAppearance"
+    public static let autoHideWhileMirroringKey = "nexlink.autoHideWhileMirroring"
+}
+
 /// User-selectable monochrome appearance mode persisted in `UserDefaults`.
 public enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
     case system
@@ -30,10 +36,11 @@ public enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
 /// Pure black & white Notion-inspired adaptive color tokens (zero blue/color bleed).
 public enum NotionPalette {
     public static let canvas = adaptive(light: 0xFFFFFF, dark: 0x191919)
+    public static let canvasSubtle = adaptive(light: 0xF9F9F8, dark: 0x1D1D1D)
     public static let sidebar = adaptive(light: 0xFBFBFA, dark: 0x202020)
     public static let surface = adaptive(light: 0xF7F7F5, dark: 0x222222)
     public static let hover = adaptive(light: 0xF1F1EF, dark: 0x2A2A2A)
-    public static let activeRow = adaptive(light: 0xEBEBEA, dark: 0x2E2E2E)
+    public static let activeRow = adaptive(light: 0xE8E8E6, dark: 0x303030)
     public static let border = adaptive(light: 0xE9E9E7, dark: 0x2F2F2F)
     public static let strongBorder = adaptive(light: 0xCFCFCC, dark: 0x454545)
     public static let ink = adaptive(light: 0x191919, dark: 0xFFFFFF)
@@ -56,10 +63,247 @@ public enum NotionPalette {
 
 /// Shared layout geometry constants.
 public enum MonochromeTheme {
-    public static let cardRadius: CGFloat = 10
+    public static let floatingRadius: CGFloat = 14
+    public static let cardRadius: CGFloat = 11
     public static let controlRadius: CGFloat = 7
     public static let borderOpacity: Double = 0.16
     public static let subtleFillOpacity: Double = 0.04
+}
+
+// MARK: - Native macOS Frosted Glass / Vibrancy
+
+public struct VibrancyView: NSViewRepresentable {
+    public let material: NSVisualEffectView.Material
+    public let blendingMode: NSVisualEffectView.BlendingMode
+
+    public init(
+        material: NSVisualEffectView.Material = .sidebar,
+        blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    ) {
+        self.material = material
+        self.blendingMode = blendingMode
+    }
+
+    public func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    public func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = .active
+    }
+}
+
+// MARK: - CleanMyMac-Style Hero Stage Primitives
+
+/// Centered monochrome hero illustration emblem with layered depth and optional live pulse ring.
+public struct HeroGlyphBadge: View {
+    public let symbol: String
+    public let isConnected: Bool
+    public let isPulsing: Bool
+
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(symbol: String, isConnected: Bool = false, isPulsing: Bool = false) {
+        self.symbol = symbol
+        self.isConnected = isConnected
+        self.isPulsing = isPulsing
+    }
+
+    public var body: some View {
+        ZStack {
+            // Subtle outer ambient ring
+            Circle()
+                .strokeBorder(NotionPalette.border.opacity(0.7), lineWidth: 1)
+                .frame(width: 128, height: 128)
+
+            if isPulsing && !reduceMotion {
+                Circle()
+                    .stroke(NotionPalette.ink.opacity(pulse ? 0.0 : 0.24), lineWidth: 1.5)
+                    .frame(width: 98, height: 98)
+                    .scaleEffect(pulse ? 1.48 : 1.0)
+                    .onAppear {
+                        withAnimation(.easeOut(duration: 2.0).repeatForever(autoreverses: false)) {
+                            pulse = true
+                        }
+                    }
+                    .onDisappear {
+                        pulse = false
+                    }
+            }
+
+            // Inner frosted monochrome squircle/circle
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(NotionPalette.surface)
+                .frame(width: 96, height: 96)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .strokeBorder(isConnected ? NotionPalette.strongBorder : NotionPalette.border, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.06), radius: 14, x: 0, y: 6)
+
+            Image(systemName: symbol)
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(isConnected ? NotionPalette.ink : NotionPalette.muted)
+        }
+        .frame(width: 136, height: 136)
+    }
+}
+
+/// CleanMyMac X-inspired centered circular primary CTA button with soft monochrome halo and spring press.
+public struct HeroActionButton: View {
+    public let title: String
+    public let symbol: String?
+    public let isActiveStop: Bool
+    public let isDisabled: Bool
+    public let action: () -> Void
+
+    @State private var isHovering = false
+    @State private var haloBreathe = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(
+        title: String,
+        symbol: String? = nil,
+        isActiveStop: Bool = false,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.symbol = symbol
+        self.isActiveStop = isActiveStop
+        self.isDisabled = isDisabled
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            ZStack {
+                // Soft ambient outer halo ring (CleanMyMac "Scan" ring)
+                Circle()
+                    .fill(NotionPalette.ink.opacity(isHovering && !isDisabled ? 0.08 : 0.04))
+                    .frame(width: 96, height: 96)
+                    .scaleEffect(haloBreathe && !reduceMotion && !isDisabled ? 1.06 : 0.98)
+
+                Circle()
+                    .strokeBorder(
+                        isHovering && !isDisabled ? NotionPalette.strongBorder : NotionPalette.border,
+                        lineWidth: 1.2
+                    )
+                    .frame(width: 90, height: 90)
+
+                // Core circular button
+                Circle()
+                    .fill(isActiveStop ? NotionPalette.canvas : NotionPalette.primaryBg)
+                    .frame(width: 76, height: 76)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                isActiveStop ? NotionPalette.ink : NotionPalette.primaryBg,
+                                lineWidth: isActiveStop ? 1.5 : 0
+                            )
+                    )
+                    .shadow(color: Color.black.opacity(isDisabled ? 0.03 : 0.14), radius: 12, x: 0, y: 5)
+
+                VStack(spacing: 3) {
+                    if let symbol {
+                        Image(systemName: symbol)
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    Text(title)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(isActiveStop ? NotionPalette.ink : NotionPalette.primaryFg)
+            }
+        }
+        .buttonStyle(HeroCirclePressStyle())
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.42 : 1.0)
+        .scaleEffect(reduceMotion || isDisabled ? 1.0 : (isHovering ? 1.03 : 1.0))
+        .animation(.easeOut(duration: 0.16), value: isHovering)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                haloBreathe = true
+            }
+        }
+    }
+}
+
+private struct HeroCirclePressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.94 : 1.0))
+            .animation(.spring(response: 0.22, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+/// Sleek capsule action pill used below the hero stage for secondary actions (`Camera`, `Files`, `Options`).
+public struct HeroPillButton: View {
+    public let title: String
+    public let symbol: String?
+    public let isSelected: Bool
+    public let action: () -> Void
+
+    @State private var isHovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    public init(
+        _ title: String,
+        symbol: String? = nil,
+        isSelected: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.symbol = symbol
+        self.isSelected = isSelected
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 11, weight: .medium))
+                }
+                Text(title)
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(isSelected ? NotionPalette.primaryFg : NotionPalette.ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                Capsule()
+                    .fill(isSelected ? NotionPalette.primaryBg : (isHovering ? NotionPalette.hover : NotionPalette.surface))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isSelected ? NotionPalette.primaryBg : (isHovering ? NotionPalette.strongBorder : NotionPalette.border),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1.0 : 0.42)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+    }
 }
 
 // MARK: - Tactile Notion Button Styles

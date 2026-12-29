@@ -19,146 +19,141 @@ public struct FilesView: View {
         }
     }
 
+    private var selectedPeerName: String {
+        authenticatedPeers.first(where: { $0.id == selectedPeerId })?.name ?? "Android Phone"
+    }
+
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Files")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(NotionPalette.ink)
-                        Text("Send and receive files directly over Wi-Fi.")
-                            .font(.callout)
-                            .foregroundStyle(NotionPalette.muted)
-                    }
-                    Spacer()
-                    Button {
-                        try? FileManager.default.createDirectory(
-                            at: manager.fileTransfer.downloadsDirectory,
-                            withIntermediateDirectories: true
-                        )
-                        NSWorkspace.shared.open(manager.fileTransfer.downloadsDirectory)
-                    } label: {
-                        Label("Downloads", systemImage: "folder")
-                    }
-                    .buttonStyle(NotionButtonStyle(.ghost, compact: true))
-                }
+        let hasActiveTransfer = manager.fileTransfer.transfers.contains(where: { $0.state.isActive })
 
-                if authenticatedPeers.isEmpty {
-                    MonochromeCard {
-                        EmptyStateView(
-                            symbol: "arrow.up.arrow.down.doc",
-                            title: "No active session",
-                            message: "Pair and connect your Android phone from Home to transfer files."
-                        )
-                    }
-                } else {
-                    dropzoneCard
-                }
-
-                if !manager.fileTransfer.transfers.isEmpty {
-                    transfersSection
-                }
-            }
-            .padding(28)
-            .frame(maxWidth: 760, alignment: .leading)
-        }
-        .background(NotionPalette.canvas)
-        .onAppear { syncSelection() }
-        .onChange(of: authenticatedPeers.map(\.id)) { _, _ in syncSelection() }
-    }
-
-    private var dropzoneCard: some View {
-        VStack(spacing: 14) {
-            if authenticatedPeers.count > 1 {
-                Picker("To", selection: $selectedPeerId) {
+        VStack(spacing: 0) {
+            // Top utility bar
+            HStack(spacing: 8) {
+                if authenticatedPeers.count > 1 {
                     ForEach(authenticatedPeers, id: \.id) { peer in
-                        Text(peer.name).tag(peer.id)
+                        HeroPillButton(peer.name, symbol: "iphone", isSelected: selectedPeerId == peer.id) {
+                            selectedPeerId = peer.id
+                        }
                     }
                 }
-            }
 
-            VStack(spacing: 12) {
-                Image(systemName: "arrow.up.doc")
-                    .font(.system(size: 26, weight: .light))
-                    .foregroundStyle(isDropTargeted ? NotionPalette.ink : NotionPalette.muted)
-                    .scaleEffect(isDropTargeted ? 1.08 : 1.0)
-
-                Text(isDropTargeted ? "Release to send" : "Drop files here to send")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(NotionPalette.ink)
-
-                Button("Choose Files") {
-                    openFilePicker()
-                }
-                .buttonStyle(NotionButtonStyle(.primary, compact: true))
-                .disabled(selectedPeerId.isEmpty)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
-            .background(
-                RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
-                    .fill(isDropTargeted ? NotionPalette.hover : NotionPalette.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
-                    .strokeBorder(
-                        isDropTargeted ? NotionPalette.ink : NotionPalette.border,
-                        style: StrokeStyle(lineWidth: 1, dash: [6, 5])
-                    )
-            )
-            .scaleEffect(isDropTargeted ? 1.006 : 1.0)
-            .animation(.easeOut(duration: 0.15), value: isDropTargeted)
-            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                handleDroppedProviders(providers)
-            }
-        }
-    }
-
-    private var transfersSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Recent")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(NotionPalette.muted)
                 Spacer()
+
                 if manager.fileTransfer.transfers.contains(where: { !$0.state.isActive }) {
-                    Button("Clear") {
+                    HeroPillButton("Clear Recent", symbol: "xmark") {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             manager.fileTransfer.clearCompleted()
                         }
                     }
-                    .buttonStyle(NotionButtonStyle(.ghost, compact: true))
+                }
+
+                HeroPillButton("Downloads", symbol: "folder") {
+                    try? FileManager.default.createDirectory(
+                        at: manager.fileTransfer.downloadsDirectory,
+                        withIntermediateDirectories: true
+                    )
+                    NSWorkspace.shared.open(manager.fileTransfer.downloadsDirectory)
                 }
             }
+            .padding(.horizontal, 26)
+            .padding(.top, 16)
 
-            ForEach(manager.fileTransfer.transfers) { item in
-                transferRow(item)
+            Spacer(minLength: 14)
+
+            HeroGlyphBadge(
+                symbol: isDropTargeted ? "arrow.down.doc" : "arrow.up.arrow.down.doc",
+                isConnected: !authenticatedPeers.isEmpty,
+                isPulsing: hasActiveTransfer || isDropTargeted
+            )
+            .scaleEffect(isDropTargeted ? 1.05 : 1.0)
+            .animation(.easeOut(duration: 0.16), value: isDropTargeted)
+            .padding(.bottom, 16)
+
+            Text(heroTitle)
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(NotionPalette.ink)
+                .padding(.bottom, 6)
+
+            Text(heroSubtitle)
+                .font(.callout)
+                .foregroundStyle(NotionPalette.muted)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 430)
+
+            if !manager.fileTransfer.transfers.isEmpty {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(manager.fileTransfer.transfers) { item in
+                            transferRow(item)
+                        }
+                    }
+                }
+                .frame(maxWidth: 480, maxHeight: 165)
+                .padding(.top, 18)
             }
+
+            Spacer(minLength: 16)
+
+            HeroActionButton(
+                title: "Send",
+                isActiveStop: false,
+                isDisabled: authenticatedPeers.isEmpty || selectedPeerId.isEmpty
+            ) {
+                openFilePicker()
+            }
+            .padding(.bottom, 26)
         }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            ZStack {
+                NotionPalette.canvas
+                if isDropTargeted && !authenticatedPeers.isEmpty {
+                    RoundedRectangle(cornerRadius: MonochromeTheme.floatingRadius, style: .continuous)
+                        .strokeBorder(NotionPalette.ink, style: StrokeStyle(lineWidth: 1.5, dash: [7, 5]))
+                        .padding(14)
+                }
+            }
+        )
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleDroppedProviders(providers)
+        }
+        .onAppear { syncSelection() }
+        .onChange(of: authenticatedPeers.map(\.id)) { _, _ in syncSelection() }
+    }
+
+    private var heroTitle: String {
+        if authenticatedPeers.isEmpty {
+            return "Wireless File Transfer"
+        }
+        return isDropTargeted ? "Release to Send" : "Send to \(selectedPeerName)"
+    }
+
+    private var heroSubtitle: String {
+        if authenticatedPeers.isEmpty {
+            return "Pair and connect your phone from Home to send and receive files directly."
+        }
+        return "Drop files anywhere here, or click Send below. Incoming files save to ~/Downloads/NexLink."
     }
 
     private func transferRow(_ item: FileTransferItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Image(systemName: item.direction.sfSymbol)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(NotionPalette.ink)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(item.fileName)
-                        .font(.callout.weight(.medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(NotionPalette.ink)
                         .lineLimit(1)
-                    Text("\(item.direction.displayName) · \(formattedBytes(item.sizeBytes))")
-                        .font(.caption)
+                    Text("\(item.direction.displayName) · \(formattedBytes(item.sizeBytes)) · \(item.state.displayName)")
+                        .font(.caption2)
                         .foregroundStyle(NotionPalette.muted)
                 }
 
                 Spacer()
-
-                Text(item.state.displayName)
-                    .font(.caption)
-                    .foregroundStyle(item.state == .completed ? NotionPalette.ink : NotionPalette.muted)
 
                 if item.state.isActive {
                     Button("Cancel") {
@@ -179,10 +174,11 @@ public struct FilesView: View {
                     .tint(NotionPalette.ink)
             }
         }
-        .padding(14)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
-                .fill(NotionPalette.canvas)
+                .fill(NotionPalette.surface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: MonochromeTheme.cardRadius)
