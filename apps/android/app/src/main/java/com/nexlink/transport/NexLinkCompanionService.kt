@@ -1,19 +1,23 @@
 package com.nexlink.transport
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
-import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
 import com.nexlink.app.DeviceIdentity
 import com.nexlink.app.MainActivity
+import com.nexlink.camera.AndroidCameraState
+import com.nexlink.camera.H264CameraStreamer
 import com.nexlink.security.KeystoreIdentity
 import com.nexlink.security.PinnedMacPeer
 import com.nexlink.transfer.AndroidTransferItem
@@ -43,36 +47,24 @@ object NexLinkServiceState {
     private val _transfers = MutableStateFlow<List<AndroidTransferItem>>(emptyList())
     val transfers: StateFlow<List<AndroidTransferItem>> = _transfers.asStateFlow()
 
+    private val _cameraState = MutableStateFlow<AndroidCameraState>(AndroidCameraState.Idle)
+    val cameraState: StateFlow<AndroidCameraState> = _cameraState.asStateFlow()
+
     @Volatile
     internal var activeService: NexLinkCompanionService? = null
 
-    internal fun updateDiscovery(state: DiscoveryState) {
-        _discoveryState.value = state
-    }
-
-    internal fun updateSession(state: SessionServerState) {
-        _sessionState.value = state
-    }
-
-    internal fun updatePendingPairing(request: PendingPairingRequest?) {
-        _pendingPairing.value = request
-    }
-
-    internal fun updatePinnedPeers(peers: List<PinnedMacPeer>) {
-        _pinnedPeers.value = peers
-    }
-
-    internal fun updateTransfers(items: List<AndroidTransferItem>) {
-        _transfers.value = items
-    }
+    internal fun updateDiscovery(state: DiscoveryState) { _discoveryState.value = state }
+    internal fun updateSession(state: SessionServerState) { _sessionState.value = state }
+    internal fun updatePendingPairing(request: PendingPairingRequest?) { _pendingPairing.value = request }
+    internal fun updatePinnedPeers(peers: List<PinnedMacPeer>) { _pinnedPeers.value = peers }
+    internal fun updateTransfers(items: List<AndroidTransferItem>) { _transfers.value = items }
+    internal fun updateCamera(state: AndroidCameraState) { _cameraState.value = state }
 
     fun refreshPinnedPeers(context: Context) {
         _pinnedPeers.value = KeystoreIdentity(context).loadPinnedPeers()
     }
 
-    fun resolvePairing(approved: Boolean) {
-        activeService?.resolvePairing(approved)
-    }
+    fun resolvePairing(approved: Boolean) { activeService?.resolvePairing(approved) }
 
     fun unpairPeer(context: Context, peerId: String) {
         val keystore = KeystoreIdentity(context)
@@ -81,17 +73,10 @@ object NexLinkServiceState {
         _pinnedPeers.value = keystore.loadPinnedPeers()
     }
 
-    fun sendFile(uri: Uri) {
-        activeService?.sendFile(uri)
-    }
-
-    fun cancelTransfer(transferId: String) {
-        activeService?.cancelTransfer(transferId)
-    }
-
-    fun clearCompletedTransfers() {
-        activeService?.clearCompletedTransfers()
-    }
+    fun sendFile(uri: Uri) { activeService?.sendFile(uri) }
+    fun cancelTransfer(transferId: String) { activeService?.cancelTransfer(transferId) }
+    fun clearCompletedTransfers() { activeService?.clearCompletedTransfers() }
+    fun stopCamera() { activeService?.stopCamera() }
 
     fun loadOrCreateEphemeralId(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences("nexlink_identity", Context.MODE_PRIVATE)
@@ -104,15 +89,16 @@ object NexLinkServiceState {
 }
 
 /**
- * Persistent Foreground Service (`dataSync`) keeping TLS 1.3 pairing, mDNS discovery, and encrypted
- * file transfers alive when switching apps or locking the screen.
+ * Persistent Foreground `LifecycleService` (`dataSync|camera`) keeping TLS 1.3 pairing, mDNS discovery,
+ * encrypted file transfers, and CameraX H.264 streaming alive cleanly.
  */
-class NexLinkCompanionService : Service() {
+class NexLinkCompanionService : LifecycleService() {
     private lateinit var identity: DeviceIdentity
     private lateinit var keystoreIdentity: KeystoreIdentity
     private lateinit var tlsServer: TlsSessionServer
     private lateinit var advertiser: DiscoveryAdvertiser
     private lateinit var transferEngine: FileTransferEngine
+    private lateinit var cameraStreamer: H264CameraStreamer
 
     override fun onCreate() {
         super.onCreate()
@@ -128,22 +114,34 @@ class NexLinkCompanionService : Service() {
             onTransfersChanged = { list -> NexLinkServiceState.updateTransfers(list) }
         )
 
+        cameraStreamer = H264CameraStreamer(
+            context = this,
+            lifecycleOwner = this,
+            keystoreIdentity = keystoreIdentity,
+            sendControlEnvelope = { json -> tlsServer.sendAuthenticatedEnvelope(json) },
+            onStateChanged = { state ->
+                NexLinkServiceState.updateCamera(state)
+                if (state is AndroidCameraState.Streaming) {
+                    updateNotification(state.label)
+                }
+            },
+            onCameraActiveChanged = { cameraActive ->
+                promoteForegroundService(includeCamera = cameraActive)
+            }
+        )
+
         tlsServer = TlsSessionServer(
             keystoreIdentity = keystoreIdentity,
             onStateChanged = { state ->
                 NexLinkServiceState.updateSession(state)
                 updateNotification(state.label)
             },
-            onPairingPrompt = { prompt ->
-                NexLinkServiceState.updatePendingPairing(prompt)
-            },
-            onPinnedPeersChanged = { peers ->
-                NexLinkServiceState.updatePinnedPeers(peers)
-            },
-            onFileMessage = { msg ->
-                transferEngine.handleMessage(msg)
-            },
+            onPairingPrompt = { prompt -> NexLinkServiceState.updatePendingPairing(prompt) },
+            onPinnedPeersChanged = { peers -> NexLinkServiceState.updatePinnedPeers(peers) },
+            onFileMessage = { msg -> transferEngine.handleMessage(msg) },
+            onCameraMessage = { msg -> cameraStreamer.handleControlMessage(msg) },
             onSessionEnded = {
+                cameraStreamer.stop(notifyMac = false)
                 transferEngine.onSessionClosed()
             }
         )
@@ -156,13 +154,14 @@ class NexLinkCompanionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
         if (intent?.action == ACTION_STOP) {
             stopCompanion()
             stopSelf()
             return START_NOT_STICKY
         }
 
-        startForegroundCompat(buildNotification("Starting TLS companion…"))
+        promoteForegroundService(includeCamera = false, statusText = "Starting TLS companion…")
         val tlsPort = tlsServer.start(identity)
         if (tlsPort != null) {
             advertiser.start(identity, tlsPort)
@@ -183,44 +182,42 @@ class NexLinkCompanionService : Service() {
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    fun resolvePairing(approved: Boolean) {
-        tlsServer.resolvePairingDecision(approved)
-    }
-
-    fun disconnectPeer(peerId: String) {
-        tlsServer.disconnectPeer(peerId)
-    }
-
-    fun sendFile(uri: Uri) {
-        transferEngine.sendUri(uri)
-    }
-
-    fun cancelTransfer(transferId: String) {
-        transferEngine.cancel(transferId)
-    }
-
-    fun clearCompletedTransfers() {
-        transferEngine.clearCompleted()
-    }
+    fun resolvePairing(approved: Boolean) { tlsServer.resolvePairingDecision(approved) }
+    fun disconnectPeer(peerId: String) { tlsServer.disconnectPeer(peerId) }
+    fun sendFile(uri: Uri) { transferEngine.sendUri(uri) }
+    fun cancelTransfer(transferId: String) { transferEngine.cancel(transferId) }
+    fun clearCompletedTransfers() { transferEngine.clearCompleted() }
+    fun stopCamera() { cameraStreamer.stop(notifyMac = true) }
 
     private fun stopCompanion() {
+        cameraStreamer.stop(notifyMac = false)
         advertiser.stop()
         tlsServer.stop()
         transferEngine.shutdown()
         NexLinkServiceState.updateDiscovery(DiscoveryState.Stopped)
         NexLinkServiceState.updateSession(SessionServerState.Stopped)
+        NexLinkServiceState.updateCamera(AndroidCameraState.Idle)
         NexLinkServiceState.updatePendingPairing(null)
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
+    private fun promoteForegroundService(includeCamera: Boolean, statusText: String? = null) {
+        val label = statusText ?: NexLinkServiceState.sessionState.value.label
+        val notification = buildNotification(label)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val hasCameraPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+            val fgsType = if (includeCamera && hasCameraPerm) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, fgsType)
+            } catch (_: Exception) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -270,7 +267,7 @@ class NexLinkCompanionService : Service() {
             "NexLink Companion Service",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Keeps local TLS 1.3 discovery and file transfers active in the background."
+            description = "Keeps local TLS 1.3 discovery, file transfers, and camera streaming active."
         }
         manager.createNotificationChannel(channel)
     }

@@ -22,6 +22,7 @@ public final class ConnectionManager {
 
     public let mirroring: ScrcpySessionManager
     public let fileTransfer: FileTransferManager
+    public let camera: CameraSessionManager
 
     public var customADBPath: String {
         didSet {
@@ -67,7 +68,8 @@ public final class ConnectionManager {
         trustedStore: TrustedDeviceStore = TrustedDeviceStore(),
         identityManager: DeviceIdentityManager = DeviceIdentityManager(),
         mirroring: ScrcpySessionManager = ScrcpySessionManager(),
-        fileTransfer: FileTransferManager = FileTransferManager()
+        fileTransfer: FileTransferManager = FileTransferManager(),
+        camera: CameraSessionManager = CameraSessionManager()
     ) {
         self.adbClient = adbClient
         self.bonjourBrowser = bonjourBrowser
@@ -75,6 +77,7 @@ public final class ConnectionManager {
         self.identityManager = identityManager
         self.mirroring = mirroring
         self.fileTransfer = fileTransfer
+        self.camera = camera
         self.customADBPath = UserDefaults.standard.string(forKey: Self.customADBPathKey) ?? ""
         if UserDefaults.standard.object(forKey: Self.autoReconnectKey) == nil {
             self.autoReconnectPinnedPeers = true
@@ -135,6 +138,7 @@ public final class ConnectionManager {
         activeSessionLatencies.removeAll()
         for (peerId, _) in sessionsToClose {
             fileTransfer.unregisterSession(peerDeviceId: peerId)
+            camera.unregisterSession(peerDeviceId: peerId)
         }
         Task {
             for (_, session) in sessionsToClose {
@@ -238,8 +242,27 @@ public final class ConnectionManager {
                 peerDeviceName: device.name,
                 transport: transport
             )
+            camera.registerSession(
+                peerDeviceId: info.peerDeviceId,
+                peerDeviceName: device.name,
+                host: normalizedHost,
+                serverCertFingerprint: info.serverCertFingerprint,
+                transport: transport
+            )
 
+            // Multiplex incoming session messages cleanly across FileTransferManager & CameraSessionManager.
             let peerId = info.peerDeviceId
+            let peerName = device.name
+            transport.onMessageReceived = { [weak self] message in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if message.type.rawValue.hasPrefix("camera.") {
+                        self.camera.handleControlMessage(message, fromPeerId: peerId)
+                    } else {
+                        self.fileTransfer.handleSessionMessage(message, fromPeerId: peerId, peerName: peerName)
+                    }
+                }
+            }
             transport.onDisconnected = { [weak self] disconnectError in
                 Task { @MainActor [weak self] in
                     guard let self, self.activeSessions[peerId] === transport else { return }
@@ -282,6 +305,7 @@ public final class ConnectionManager {
         keepaliveTasks[companionId]?.cancel()
         keepaliveTasks.removeValue(forKey: companionId)
         fileTransfer.unregisterSession(peerDeviceId: companionId)
+        camera.unregisterSession(peerDeviceId: companionId)
         if let session = activeSessions.removeValue(forKey: companionId) {
             await session.disconnect()
         }

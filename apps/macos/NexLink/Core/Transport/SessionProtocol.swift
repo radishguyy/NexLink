@@ -120,6 +120,11 @@ public enum SessionMessageType: String, Codable, Sendable, Equatable {
     case fileComplete = "file.complete"
     case fileAck = "file.ack"
     case fileCancel = "file.cancel"
+    case cameraStart = "camera.start"
+    case cameraReady = "camera.ready"
+    case cameraUpdate = "camera.update"
+    case cameraStop = "camera.stop"
+    case cameraError = "camera.error"
 }
 
 /// Wire envelope transmitted as UTF-8 JSON inside each length-prefixed frame.
@@ -149,6 +154,16 @@ public struct SessionMessage: Codable, Sendable, Equatable {
     public let sha256Hex: String?
     public let verified: Bool?
 
+    // Camera streaming fields (Milestone 4)
+    public let cameraLens: String?
+    public let videoWidth: Int?
+    public let videoHeight: Int?
+    public let videoFPS: Int?
+    public let videoBitRateBps: Int?
+    public let torchEnabled: Bool?
+    public let mediaPort: Int?
+    public let mediaToken: String?
+
     public init(
         version: Int = 1,
         type: SessionMessageType,
@@ -171,7 +186,15 @@ public struct SessionMessage: Codable, Sendable, Equatable {
         offset: Int64? = nil,
         chunkBase64: String? = nil,
         sha256Hex: String? = nil,
-        verified: Bool? = nil
+        verified: Bool? = nil,
+        cameraLens: String? = nil,
+        videoWidth: Int? = nil,
+        videoHeight: Int? = nil,
+        videoFPS: Int? = nil,
+        videoBitRateBps: Int? = nil,
+        torchEnabled: Bool? = nil,
+        mediaPort: Int? = nil,
+        mediaToken: String? = nil
     ) {
         self.version = version
         self.type = type
@@ -195,6 +218,14 @@ public struct SessionMessage: Codable, Sendable, Equatable {
         self.chunkBase64 = chunkBase64
         self.sha256Hex = sha256Hex
         self.verified = verified
+        self.cameraLens = cameraLens
+        self.videoWidth = videoWidth
+        self.videoHeight = videoHeight
+        self.videoFPS = videoFPS
+        self.videoBitRateBps = videoBitRateBps
+        self.torchEnabled = torchEnabled
+        self.mediaPort = mediaPort
+        self.mediaToken = mediaToken
     }
 }
 

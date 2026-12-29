@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nexlink.local/schemas/camera-protocol.json",
+  "title": "NexLink Camera Streaming Protocol v1",
+  "description": "Control envelopes over the authenticated TLS 1.3 session paired with a dedicated TLS 1.3 binary H.264 Annex-B media channel.",
+  "version": 1,
+  "controlMessages": [
+    "camera.start",
+    "camera.ready",
+    "camera.update",
+    "camera.stop",
+    "camera.error"
+  ],
+  "mediaChannel": {
+    "transport": "TLS 1.3 (same AndroidKeyStore server certificate pinned from main session)",
+    "authHandshake": "First 32-byte raw one-time token (UTF-8 hex or raw bytes sent as 4-byte length-prefixed token frame) matching camera.ready.mediaToken",
+    "binaryFrameHeaderBytes": 13,
+    "binaryFrameLayout": "[4B big-endian payloadLength][1B flags: bit0=config, bit1=keyframe][8B big-endian ptsUs][raw H.264 Annex-B NAL payload]",
+    "maxFrameBytes": 2097152,
+    "videoCodec": "video/avc (H.264 Annex-B)"
+  },
+  "presets": {
+    "lenses": ["back", "front"],
+    "resolutions": ["1280x720", "1920x1080"],
+    "fps": [24, 30],
+    "bitRatesBps": [2000000, 4000000, 8000000]
+  }
+}

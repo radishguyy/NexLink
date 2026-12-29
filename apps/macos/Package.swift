@@ -18,7 +18,11 @@ let package = Package(
             path: "NexLink/Core",
             linkerSettings: [
                 .linkedFramework("Network"),
-                .linkedFramework("Security")
+                .linkedFramework("Security"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("VideoToolbox")
             ]
         ),
         .target(

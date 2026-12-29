@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.nexlink.camera.AndroidCameraState
 import com.nexlink.security.PinnedMacPeer
 import com.nexlink.transfer.AndroidTransferItem
 import com.nexlink.transport.DiscoveryState
@@ -53,10 +54,16 @@ class MainActivity : ComponentActivity() {
     private var networkSnapshot by mutableStateOf(
         LocalNetworkSnapshot(false, false, "Checking…", null)
     )
+    private var hasCameraPermission by mutableStateOf(false)
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             NexLinkCompanionService.start(this)
+        }
+
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            hasCameraPermission = granted
         }
 
     private val pickFileLauncher =
@@ -72,6 +79,10 @@ class MainActivity : ComponentActivity() {
         identity = DeviceIdentity.fromBuild(NexLinkServiceState.loadOrCreateEphemeralId(this))
         NexLinkServiceState.refreshPinnedPeers(this)
         networkSnapshot = NetworkDiagnostics.inspect(this)
+        hasCameraPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
 
         setContent {
             val discoveryState by NexLinkServiceState.discoveryState.collectAsState()
@@ -79,6 +90,7 @@ class MainActivity : ComponentActivity() {
             val pendingPairing by NexLinkServiceState.pendingPairing.collectAsState()
             val pinnedPeers by NexLinkServiceState.pinnedPeers.collectAsState()
             val transfers by NexLinkServiceState.transfers.collectAsState()
+            val cameraState by NexLinkServiceState.cameraState.collectAsState()
 
             NexLinkTheme {
                 Surface(
@@ -89,6 +101,8 @@ class MainActivity : ComponentActivity() {
                         identity = identity,
                         discoveryState = discoveryState,
                         sessionState = sessionState,
+                        cameraState = cameraState,
+                        hasCameraPermission = hasCameraPermission,
                         pinnedPeers = pinnedPeers,
                         transfers = transfers,
                         networkSnapshot = networkSnapshot,
@@ -97,9 +111,19 @@ class MainActivity : ComponentActivity() {
                         onRefreshDiagnostics = {
                             networkSnapshot = NetworkDiagnostics.inspect(this)
                             NexLinkServiceState.refreshPinnedPeers(this)
+                            hasCameraPermission = ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
                         },
                         onUnpairPeer = { peerId ->
                             NexLinkServiceState.unpairPeer(this, peerId)
+                        },
+                        onRequestCameraPermission = {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        },
+                        onStopCamera = {
+                            NexLinkServiceState.stopCamera()
                         },
                         onPickFileToSend = {
                             pickFileLauncher.launch(arrayOf("*/*"))
@@ -181,6 +205,8 @@ private fun CompanionScreen(
     identity: DeviceIdentity,
     discoveryState: DiscoveryState,
     sessionState: SessionServerState,
+    cameraState: AndroidCameraState,
+    hasCameraPermission: Boolean,
     pinnedPeers: List<PinnedMacPeer>,
     transfers: List<AndroidTransferItem>,
     networkSnapshot: LocalNetworkSnapshot,
@@ -188,6 +214,8 @@ private fun CompanionScreen(
     onStopService: () -> Unit,
     onRefreshDiagnostics: () -> Unit,
     onUnpairPeer: (String) -> Unit,
+    onRequestCameraPermission: () -> Unit,
+    onStopCamera: () -> Unit,
     onPickFileToSend: () -> Unit,
     onCancelTransfer: (String) -> Unit,
     onClearTransfers: () -> Unit
@@ -238,6 +266,29 @@ private fun CompanionScreen(
                 }
                 OutlinedButton(onClick = onRefreshDiagnostics) {
                     Text("Refresh")
+                }
+            }
+        }
+
+        MonochromeSectionCard(title = "Camera Streaming (H.264 → Mac)") {
+            KeyValueLine("Permission", if (hasCameraPermission) "Granted" else "Not granted")
+            KeyValueLine("Stream", cameraState.label)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!hasCameraPermission) {
+                    Button(onClick = onRequestCameraPermission) {
+                        Text("Grant Camera Permission")
+                    }
+                } else if (cameraState.isActive) {
+                    OutlinedButton(onClick = onStopCamera) {
+                        Text("Stop Camera")
+                    }
+                } else {
+                    Text(
+                        text = "Start and control the camera from the Camera tab on your paired Mac.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

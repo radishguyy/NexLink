@@ -321,6 +321,10 @@ public final class FileTransferManager {
 
     // MARK: - Incoming Message Dispatch
 
+    public func handleSessionMessage(_ message: SessionMessage, fromPeerId peerId: String, peerName: String) {
+        handleIncomingMessage(message, fromPeerId: peerId, peerName: peerName)
+    }
+
     private func handleIncomingMessage(_ message: SessionMessage, fromPeerId peerId: String, peerName: String) {
         guard let transferId = message.transferId, !transferId.isEmpty else { return }
 

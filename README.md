@@ -22,7 +22,11 @@ NexLink is a native cross-device connectivity ecosystem connecting Android smart
 - **Bidirectional File Transfer over TLS 1.3**: streaming `64 KiB` chunks with incremental SHA-256 verification, atomic `.part` writes, path-traversal sanitization, native **Files** tab (drag-and-drop + Reveal in Finder), Android document picker + `MediaStore.Downloads` (zero broad storage permissions), and `nexlink file send` CLI.
 - **macOS Packaging & UX**: centered 6-digit SAS pairing modal and `infrastructure/packaging/build-macos-app.sh` to generate `dist/NexLink.app`.
 
-Future milestones (NOT implemented yet): Android notification sync, clipboard sharing, and virtual webcam (`CoreMediaIO`).
+### Milestone 4 — Android Camera Streaming & Virtual Webcam Workflow (Implemented)
+- **Android CameraX + Hardware H.264 (`H264CameraStreamer`)**: streams hardware-encoded H.264 over a dedicated TLS 1.3 media channel (`camera.*` control + binary Annex-B frames) with live front/back lens switching, torch toggle, and an explicit on-device **Stop Camera** privacy kill-switch.
+- **macOS VideoToolbox Hardware Decoder (`H264VideoDecoder`)**: decodes H.264 natively into `CVPixelBuffer`/`CMSampleBuffer` frames on Intel `x86_64` QuickSync with zero FFmpeg dependency, feeding the native **Camera** tab, a clean 16:9 **"NexLink Camera"** pop-out window (for OBS Virtual Camera in Zoom/Meet/Chrome/Discord on free Apple IDs), and an optional `scrcpy --video-source=camera` launcher.
+
+Future milestones (NOT implemented yet): Android notification sync, clipboard sharing, and paid-team signed CoreMediaIO `CMIOExtension` activation.
 
 ## Target Platforms
 

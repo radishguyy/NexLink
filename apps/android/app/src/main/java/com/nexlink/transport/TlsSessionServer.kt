@@ -51,6 +51,7 @@ class TlsSessionServer(
     private val onPairingPrompt: (PendingPairingRequest?) -> Unit,
     private val onPinnedPeersChanged: (List<PinnedMacPeer>) -> Unit,
     private val onFileMessage: (JSONObject) -> Unit = {},
+    private val onCameraMessage: (JSONObject) -> Unit = {},
     private val onSessionEnded: () -> Unit = {}
 ) {
     private val secureRandom = SecureRandom()
@@ -349,7 +350,7 @@ class TlsSessionServer(
                     put("deviceId", identity.id)
                     put("deviceName", identity.displayName)
                     put("authenticated", true)
-                    put("capabilities", SessionFrameCodec.jsonArrayOf("ping", "files"))
+                    put("capabilities", SessionFrameCodec.jsonArrayOf("ping", "files", "camera"))
                 }
             )
         }
@@ -379,6 +380,9 @@ class TlsSessionServer(
                 }
                 type.startsWith("file.") -> {
                     onFileMessage(msg)
+                }
+                type.startsWith("camera.") -> {
+                    onCameraMessage(msg)
                 }
                 else -> {
                     synchronized(outputLock) {
